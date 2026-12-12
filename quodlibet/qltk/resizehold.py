@@ -68,6 +68,8 @@ class WidthHold:
         self._source = 0
         if self.holding:
             self._widget.queue_resize()
+            # Contents which were stretched meanwhile are drawn properly now
+            self._widget.queue_draw()
         return GLib.SOURCE_REMOVE
 
     def _cancel(self, *args):

@@ -32,6 +32,7 @@ from quodlibet.plugins import (
 from quodlibet.plugins.events import EventPlugin
 from quodlibet.qltk import Align, add_css
 from quodlibet.qltk import Icons
+from quodlibet.qltk.resizehold import WidthHold
 from quodlibet.qltk.seekbutton import TimeLabel
 from quodlibet.qltk.tracker import TimeTracker
 from quodlibet.qltk import get_fg_highlight_color
@@ -357,6 +358,7 @@ class WaveformScale(Gtk.EventBox):
         self._last_mouse_position = -1
         self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.SCROLL_MASK)
         self._seeking = False
+        self._width_hold = WidthHold(self)
 
     @property
     def width(self):
@@ -444,7 +446,11 @@ class WaveformScale(Gtk.EventBox):
             remaining_color,
             show_current_pos_config,
         )
-        self._paint_mask(cr, self._get_mask(width, height, pixel_ratio), spans)
+        # While the width keeps changing, the shape rendered for an earlier
+        # width is stretched to fit, and it is rendered again once it settles.
+        shape_width = self._width_hold.width_for(width)
+        mask = self._get_mask(shape_width, height, pixel_ratio)
+        self._paint_mask(cr, mask, spans, width / shape_width)
 
         self._last_drawn_position = self.position
         self._last_mouse_position = self.mouse_position
@@ -546,13 +552,14 @@ class WaveformScale(Gtk.EventBox):
                 start = end
         return spans
 
-    def _paint_mask(self, cr, mask, spans):
+    def _paint_mask(self, cr, mask, spans, stretch=1.0):
         pixel_ratio = mask.get_device_scale()[0]
         height = mask.get_height() / pixel_ratio
         for start, end, color in spans:
             cr.save()
             cr.rectangle(start / pixel_ratio, 0, (end - start) / pixel_ratio, height)
             cr.clip()
+            cr.scale(stretch, 1.0)
             cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
             cr.mask_surface(mask, 0, 0)
             cr.restore()

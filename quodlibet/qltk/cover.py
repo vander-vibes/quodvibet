@@ -119,6 +119,14 @@ class ResizeImage(Gtk.Bin):
         self._no_cover = None
         self._size = size
         self._resize = resize
+        self._surface = None
+        """The scaled cover, as `(pixbuf, size and style, surface)`"""
+        # What it was made with can change under it
+        self.connect("unrealize", self._clear_surface)
+        self.connect("style-updated", self._clear_surface)
+
+    def _clear_surface(self, *args):
+        self._surface = None
 
     def set_file(self, fileobj):
         if fileobj is None:
@@ -187,34 +195,55 @@ class ResizeImage(Gtk.Bin):
 
         return (width, width)
 
+    def _get_surface(self, pixbuf, width, height):
+        """The cover scaled to `width` x `height` device pixels, with its
+        border, only made again if something it depends on changed."""
+
+        scale_factor = self.get_scale_factor()
+        style_context = self.get_style_context()
+        color = style_context.get_color(style_context.get_state())
+        key = (
+            width,
+            height,
+            scale_factor,
+            self._path is not None,
+            (color.red, color.green, color.blue, color.alpha),
+        )
+        if self._surface is not None:
+            cached_pixbuf, cached_key, surface = self._surface
+            if cached_pixbuf is pixbuf and cached_key == key:
+                return surface
+
+        if self._path:
+            scaled = scale(
+                pixbuf, (width - 2 * scale_factor, height - 2 * scale_factor)
+            )
+            scaled = add_border_widget(scaled, self)
+        else:
+            scaled = scale(pixbuf, (width, height))
+        if not scaled:
+            print_w(f"Failed to scale pixbuf for {self._path}")
+            return None
+        surface = get_surface_for_pixbuf(self, scaled)
+        self._surface = (pixbuf, key, surface)
+        return surface
+
     def do_draw(self, cairo_context):
         pixbuf = self._get_pixbuf()
         if not pixbuf:
             return
 
         alloc = self.get_allocation()
-        width, height = alloc.width, alloc.height
-
         scale_factor = self.get_scale_factor()
+        width = alloc.width * scale_factor
+        height = alloc.height * scale_factor
 
-        width *= scale_factor
-        height *= scale_factor
-
-        if self._path:
-            if width < (2 * scale_factor) or height < (2 * scale_factor):
-                return
-            pixbuf = scale(
-                pixbuf, (width - 2 * scale_factor, height - 2 * scale_factor)
-            )
-            pixbuf = add_border_widget(pixbuf, self)
-        else:
-            pixbuf = scale(pixbuf, (width, height))
-
-        style_context = self.get_style_context()
-        if not pixbuf:
-            print_w(f"Failed to scale pixbuf for {self._path}")
+        if self._path and (width < 2 * scale_factor or height < 2 * scale_factor):
             return
-        surface = get_surface_for_pixbuf(self, pixbuf)
+        surface = self._get_surface(pixbuf, width, height)
+        if surface is None:
+            return
+        style_context = self.get_style_context()
         Gtk.render_icon_surface(style_context, cairo_context, surface, 0, 0)
 
 

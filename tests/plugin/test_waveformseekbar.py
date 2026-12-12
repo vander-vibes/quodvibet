@@ -6,7 +6,8 @@
 # the Free Software Foundation; either version 2 of the License, or
 # (at your option) any later version.
 
-from gi.repository import Gst
+import cairo
+from gi.repository import Gdk, Gst
 
 from quodlibet.library.base import Library
 from tests.plugin import PluginTestCase
@@ -55,6 +56,35 @@ class TWaveformSeekBar(PluginTestCase):
         with visible(scale):
             scale.compute_redraw_interval()
             scale.compute_redraw_area()
+
+    def _draw(self, scale, width):
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, 40)
+        color = Gdk.RGBA(1, 1, 1, 1)
+        scale.draw_waveform(
+            cairo.Context(surface), width, 40, color, color, color, False
+        )
+
+    def test_shape_kept_while_resizing(self):
+        player = NullPlayer()
+        scale = self.mod.WaveformScale(player)
+        scale.reset([1, 5, 3, 8] * 100)
+        renders = []
+        render_mask = scale._render_mask
+        scale._render_mask = lambda *args: renders.append(args) or render_mask(*args)
+
+        with visible(scale):
+            self._draw(scale, 300)
+            assert len(renders) == 1
+            # The width keeps changing: stretched instead of rendered again
+            self._draw(scale, 310)
+            self._draw(scale, 330)
+            assert len(renders) == 1
+            # Once it settles, it is rendered for the new width
+            scale._width_hold._cancel()
+            scale._width_hold._on_settled()
+            self._draw(scale, 330)
+            assert len(renders) == 2
+            assert renders[-1][0] == 330
 
     def test_no_gstreamer_rms(self):
         player = NullPlayer()
