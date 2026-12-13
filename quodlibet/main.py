@@ -137,9 +137,16 @@ def main(argv=None):
                 if resp is not None:
                     print_(resp, end="", flush=True)
 
+    from quodlibet.qltk.layouteditor import (
+        default_layout_path,
+        init_layout,
+        save_layout,
+    )
     from quodlibet.qltk.quodlibetwindow import QuodLibetWindow, PlayerOptions
     # Call exec_commands after the window is restored, but make sure
     # it's after the mainloop has started so everything is set up.
+
+    init_layout(default_layout_path())
 
     app.window = window = QuodLibetWindow(
         library,
@@ -235,6 +242,7 @@ def main(argv=None):
     quodlibet.library.save()
     quodlibet.library.destroy()
     config.save()
+    save_layout()
 
     session_client.close()
 

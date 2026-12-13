@@ -10,7 +10,7 @@
 
 from gi.repository import Gtk
 
-from quodlibet import config
+from quodlibet.qltk.layouteditor import layout_config
 from quodlibet.qltk.queue import QueueExpander
 from quodlibet.qltk.resizehold import WidthHold
 
@@ -19,8 +19,8 @@ class QueuePanel(QueueExpander):
     """The play queue, as it is shown in the main window.
 
     This is a `QueueExpander` that also looks after what the main window used
-    to do for it: whether it is shown is saved in the config (`memory`,
-    `queue`), and it stays hidden when `show_all()` is called on a parent.
+    to do for it: whether it is shown is saved in the layout file (`queue`,
+    `visible`), and it stays hidden when `show_all()` is called on a parent.
 
     Where the panel is placed, and how much room it gets, is up to the main
     window: it packs the panel in a `PanelSlot`.
@@ -32,7 +32,7 @@ class QueuePanel(QueueExpander):
 
         # Not revealed by a `show_all()` further up; the setting decides
         self.set_no_show_all(True)
-        self.set_visible(config.getboolean("memory", "queue"))
+        self.set_visible(layout_config.getboolean("queue", "visible", False))
 
         # Connected only now, so that setting the initial state isn't saved
         self.connect("notify::visible", self._on_visible_changed)
@@ -42,4 +42,4 @@ class QueuePanel(QueueExpander):
         Gtk.Expander.do_size_allocate(self, held)
 
     def _on_visible_changed(self, panel, param):
-        config.set("memory", "queue", str(self.get_visible()))
+        layout_config.set("queue", "visible", str(self.get_visible()))

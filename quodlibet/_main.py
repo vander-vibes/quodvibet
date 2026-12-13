@@ -414,12 +414,14 @@ def enable_periodic_save(save_library):
     import quodlibet.library
     from quodlibet.util import copool
     from quodlibet import config
+    from quodlibet.qltk.layouteditor import save_layout
 
     timeout = 5 * 60 * 1000  # 5 minutes
 
     def periodic_config_save():
         while 1:
             config.save()
+            save_layout()
             yield
 
     copool.add(periodic_config_save, timeout=timeout)

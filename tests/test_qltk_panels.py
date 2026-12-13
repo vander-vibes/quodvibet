@@ -21,6 +21,7 @@ from quodlibet.library import SongLibrary
 from quodlibet.player.nullbe import NullPlayer
 from quodlibet.plugins.gui import UserInterfacePluginHandler
 from quodlibet.qltk import panels
+from quodlibet.qltk.layouteditor import init_layout, layout_config
 from quodlibet.qltk.panels.browserpanel import BrowserPanel
 from quodlibet.qltk.panels.playbackpanel import PlaybackPanel
 from quodlibet.qltk.panels.queuepanel import QueuePanel
@@ -95,6 +96,7 @@ class TPanelSizeSpec(TestCase):
 class TQueuePanel(TestCase):
     def setUp(self):
         config.init()
+        init_layout()
         self.panels = []
 
     def tearDown(self):
@@ -103,7 +105,7 @@ class TQueuePanel(TestCase):
         config.quit()
 
     def _make(self, visible):
-        config.set("memory", "queue", visible)
+        layout_config.set("queue", "visible", visible)
         panel = QueuePanel(SongLibrary(), NullPlayer())
         self.panels.append(panel)
         return panel
@@ -137,16 +139,18 @@ class TQueuePanel(TestCase):
     def test_visibility_is_saved(self):
         panel = self._make(True)
         panel.set_visible(False)
-        assert not config.getboolean("memory", "queue")
+        assert not layout_config.getboolean("queue", "visible")
         panel.set_visible(True)
-        assert config.getboolean("memory", "queue")
+        assert layout_config.getboolean("queue", "visible")
 
     def test_initial_state_is_not_saved(self):
-        config.set("memory", "queue", True)
-        with mock.patch.object(config, "set") as set_:
+        layout_config.set("queue", "visible", True)
+        with mock.patch.object(layout_config, "set") as set_:
             panel = QueuePanel(SongLibrary(), NullPlayer())
             self.panels.append(panel)
-        assert not [c for c in set_.call_args_list if c.args[:2] == ("memory", "queue")]
+        assert not [
+            c for c in set_.call_args_list if c.args[:2] == ("queue", "visible")
+        ]
 
 
 def make_stack_window(slot, height=400):
@@ -175,6 +179,7 @@ def make_stack_window(slot, height=400):
 class TQueueSlot(TestCase):
     def setUp(self):
         config.init()
+        init_layout()
         self.windows = []
 
     def tearDown(self):
@@ -183,7 +188,7 @@ class TQueueSlot(TestCase):
         config.quit()
 
     def _make(self, expanded=True, visible=True):
-        config.set("memory", "queue", visible)
+        layout_config.set("queue", "visible", visible)
         if not config.has_option("memory", "queue_panel_size"):
             config.set("memory", "queue_panel_size", "150px")
         queue = QueuePanel(SongLibrary(), NullPlayer())
@@ -437,6 +442,7 @@ class TSidebarPanel(TestCase):
 class TSidebarSlot(TestCase):
     def setUp(self):
         config.init()
+        init_layout()
         self.windows = []
 
     def tearDown(self):
@@ -530,6 +536,7 @@ class TQueuePanelInWindow(TestCase):
 
     def setUp(self):
         config.init()
+        init_layout()
         init_fake_app()
 
     def tearDown(self):
@@ -631,7 +638,7 @@ class TQueuePanelInWindow(TestCase):
         assert window.browser_slot.get_allocated_height() == browser_before - 10
         assert slot._on_release(grip, SimpleNamespace(button=1, y_root=90))
         pump()
-        assert config.get("memory", "queue_panel_size") == (
+        assert layout_config.get("queue", "size") == (
             f"{slot.get_allocated_height()}px"
         )
 
@@ -736,17 +743,17 @@ class TQueuePanelInWindow(TestCase):
         registry.run(app, "queue", fsnative("t"))
         assert not panel.get_visible()
         assert not slot.get_visible()
-        assert not config.getboolean("memory", "queue")
+        assert not layout_config.getboolean("queue", "visible")
 
     def test_status_bar_button_follows_the_queue(self):
         button = find_widget(app.window, QueueButton)
         panel = app.window.queue_panel
         button.set_active(True)
         assert panel.get_visible()
-        assert config.getboolean("memory", "queue")
+        assert layout_config.getboolean("queue", "visible")
         button.set_active(False)
         assert not panel.get_visible()
-        assert not config.getboolean("memory", "queue")
+        assert not layout_config.getboolean("queue", "visible")
 
     def test_button_follows_the_queue_the_other_way(self):
         button = find_widget(app.window, QueueButton)
@@ -782,6 +789,7 @@ class TPanelStackResizing(TestCase):
 
     def setUp(self):
         config.init()
+        init_layout()
         init_fake_app()
         window = app.window
         window.set_default_size(700, 900)
@@ -980,13 +988,13 @@ class TPanelStackResizing(TestCase):
     def test_a_drag_only_saves_the_dragged_panel(self):
         self.window.queue_panel.set_expanded(True)
         pump()
-        for option in ("playback_panel_share", "utility_panel_share"):
-            assert not config.has_option("memory", option)
+        for option in ("playback", "utility"):
+            assert not layout_config.has_option(option, "size")
         self._drag(self.window.sidebar_slot, Gtk.PositionType.BOTTOM, 40)
-        assert config.has_option("memory", "sidebar_panel_size")
-        for option in ("playback_panel_share", "utility_panel_share"):
-            assert not config.has_option("memory", option), option
-        assert not config.has_option("memory", "browser_panel_share")
+        assert layout_config.has_option("sidebar", "size")
+        for option in ("playback", "utility"):
+            assert not layout_config.has_option(option, "size"), option
+        assert not layout_config.has_option("browser", "size")
 
     def test_a_fixed_panel_cannot_grow_past_proportional_minimums(self):
         slot = self.window.queue_slot
@@ -1013,7 +1021,7 @@ class TPanelStackResizing(TestCase):
     def test_multiple_proportional_panels_are_supported(self):
         self.window.sidebar_slot.set_mode(PROPORTIONAL)
         pump()
-        assert config.get("memory", "sidebar_panel_mode") == "proportional"
+        assert layout_config.get("sidebar", "mode") == "proportional"
         assert self.window.sidebar_slot.get_mode() == PROPORTIONAL
         assert self.window.browser_slot.get_mode() == PROPORTIONAL
         assert self.stack.grip_edges(self.window.sidebar_slot) == ()
@@ -1172,6 +1180,7 @@ class FakeSidebarPlugin:
 class TSidebarPanelInWindow(TestCase):
     def setUp(self):
         config.init()
+        init_layout()
         init_fake_app()
 
     def tearDown(self):

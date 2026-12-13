@@ -5,29 +5,28 @@
 # the Free Software Foundation; either version 2 of the License, or
 # (at your option) any later version.
 
-"""Debugging aid for the panels in `quodlibet.qltk.panels`.
-
-Lists the panels of the main window, top to bottom, with switches to hide a
-panel, draw a border around it, or move it up and down.
+"""The layout of the main window's panels, and the "Layout" window to edit it.
 
 Panels are discovered by walking the main window's widget tree, so a new panel
-shows up here as soon as its class is defined in `quodlibet.qltk.panels`.
-Visibility, borders, and moves are undone when the plugin is disabled.
-Sizing modes, sizes, and Proportional weights are saved. The queue is shown or
-hidden through its own setting, which is saved and restored when the plugin is
-disabled.
+shows up as soon as its class is defined in `quodlibet.qltk.panels`.
 
-Every panel has its own place in the main box, so every panel can be moved.
+The layout (order, visibility, borders, sizing modes, sizes and weights) is
+saved in its own file, `layout`, in the user directory: one section per panel,
+named after it (`PlaybackPanel` is `[playback]`), and `[window]` for what is
+about the window as a whole.
 """
 
+import os
+import shutil
 import weakref
+from configparser import Error
 from dataclasses import dataclass
 from decimal import Decimal
 
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
-from quodlibet import _, app, util
-from quodlibet.plugins.events import EventPlugin
+import quodlibet
+from quodlibet import _, print_w, util
 from quodlibet.qltk import Icons
 from quodlibet.qltk.panelslot import (
     FIXED,
@@ -38,12 +37,71 @@ from quodlibet.qltk.panelslot import (
     PanelStack,
     parse_size_spec,
 )
+from quodlibet.qltk.window import PersistentWindowMixin, UniqueWindow
+from quodlibet.util.config import Config
+
+# --- the layout file
+
+LAYOUT_FILENAME = "layout"
+WINDOW_SECTION = "window"
+
+
+class LayoutConfig(Config):
+    """A `Config` which adds missing sections when an option is set."""
+
+    def set(self, section, option, value):
+        if not self.has_section(section):
+            self.add_section(section)
+        super().set(section, option, value)
+
+
+layout_config = LayoutConfig()
+_filename = None
+
+
+def default_layout_path():
+    return os.path.join(quodlibet.get_user_dir(), LAYOUT_FILENAME)
+
+
+def init_layout(filename=None):
+    """Load the layout from `filename`.
+
+    Without a filename the layout is empty, and `save_layout()` does nothing."""
+
+    global _filename
+
+    layout_config.clear()
+    _filename = filename
+    if filename is None:
+        return
+    try:
+        layout_config.read(filename)
+    except (OSError, Error):
+        print_w(f"Reading layout file {filename!r} failed.")
+        layout_config.clear()
+        # keep the broken file, as it is going to be overwritten
+        try:
+            shutil.copy(filename, filename + ".not-valid")
+        except OSError:
+            pass
+
+
+def save_layout():
+    if _filename is None:
+        return
+    try:
+        layout_config.write(_filename)
+    except OSError:
+        print_w("Unable to write the layout file.")
+
+
+# --- the panels
 
 PANELS_PACKAGE = "quodlibet.qltk.panels"
 
 # The state is kept as style classes on the widgets themselves, so there is
 # nothing to keep in sync, nor to leak, on the Python side.
-BORDER_CLASS = "ql-panel-debug-border"
+BORDER_CLASS = "ql-panel-layout-border"
 BORDER_COLORS = {
     "BrowserPanel": "#e5484d",
     "PlaybackPanel": "#3584e4",
@@ -51,11 +109,9 @@ BORDER_COLORS = {
     "QueuePanel": "#ff7800",
     "UtilityPanel": "#9141ac",
 }
-HIDDEN_CLASS = "ql-panel-debug-hidden"
-"""Was visible, and hidden by us"""
-SHOWN_CLASS = "ql-panel-debug-shown"
-"""Was hidden (like the queue, if it is turned off), and shown by us"""
-NO_SHOW_ALL_CLASS = "ql-panel-debug-no-show-all"
+HIDDEN_CLASS = "ql-panel-layout-hidden"
+"""Hidden from the Layout window"""
+NO_SHOW_ALL_CLASS = "ql-panel-layout-no-show-all"
 """Had `no_show_all` set before we hid it, and gets it back"""
 
 
@@ -73,6 +129,11 @@ BORDER_CSS = "\n".join(
         ),
     ]
 ).encode()
+
+
+def panel_name(panel: Gtk.Widget) -> str:
+    """The name of a panel, as used for its section in the layout file"""
+    return type(panel).__name__.removesuffix("Panel").lower()
 
 
 @dataclass
@@ -156,31 +217,31 @@ def _has_class(widget: Gtk.Widget, name: str) -> bool:
     return widget.get_style_context().has_class(name)
 
 
-def has_marks(entry: Entry) -> bool:
-    """If the plugin still remembers something about the visibility of `entry`"""
-    return any(
-        _has_class(entry.container, name)
-        for name in (HIDDEN_CLASS, SHOWN_CLASS, NO_SHOW_ALL_CLASS)
-    )
-
-
 def has_border(entry: Entry) -> bool:
     return _has_class(entry.widget, BORDER_CLASS)
 
 
-def _step_size_spec(value: str, amount: int, panel: Gtk.Widget) -> str:
-    match = SIZE_SPEC_RE.fullmatch(value)
-    if match is None:
-        raise ValueError("Enter a non-negative size such as 180, 12pt, or 10em")
-    parse_size_spec(value, panel)
-    number = max(Decimal(0), Decimal(match.group("value")) + amount)
-    formatted = format(number, "f")
-    if "." in formatted:
-        formatted = formatted.rstrip("0").rstrip(".")
-    return f"{formatted}{match.group('unit')}"
+_border_css_installed = False
+
+
+def _install_border_css():
+    """Add the border styles to the screen, the first time they are needed"""
+    global _border_css_installed
+
+    if _border_css_installed:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(BORDER_CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    _border_css_installed = True
 
 
 def set_border(entry: Entry, on: bool):
+    layout_config.set(panel_name(entry.widget), "border", str(on))
+    if on:
+        _install_border_css()
     context = entry.widget.get_style_context()
     if on:
         context.add_class(BORDER_CLASS)
@@ -193,6 +254,7 @@ def set_border(entry: Entry, on: bool):
 
 
 def set_shown(entry: Entry, shown: bool):
+    layout_config.set(panel_name(entry.widget), "visible", str(shown))
     container = entry.container
     if shown == container.get_visible():
         return
@@ -204,17 +266,12 @@ def set_shown(entry: Entry, shown: bool):
             context.remove_class(HIDDEN_CLASS)
             container.set_no_show_all(context.has_class(NO_SHOW_ALL_CLASS))
             context.remove_class(NO_SHOW_ALL_CLASS)
-        else:
-            context.add_class(SHOWN_CLASS)
-    else:
-        if context.has_class(SHOWN_CLASS):
-            context.remove_class(SHOWN_CLASS)
-        else:
-            context.add_class(HIDDEN_CLASS)
-            if container.get_no_show_all():
-                context.add_class(NO_SHOW_ALL_CLASS)
-            # Stop a `show_all()` further up from bringing it back
-            container.set_no_show_all(True)
+    elif not context.has_class(HIDDEN_CLASS):
+        context.add_class(HIDDEN_CLASS)
+        if container.get_no_show_all():
+            context.add_class(NO_SHOW_ALL_CLASS)
+        # Stop a `show_all()` further up from bringing it back
+        container.set_no_show_all(True)
     if isinstance(entry.slot, PanelSlot):
         entry.slot.set_panel_visible(shown)
         return
@@ -230,87 +287,156 @@ def set_shown(entry: Entry, shown: bool):
             target.hide()
 
 
-_original_order: list[Gtk.Widget] = []
-"""The children of the main box before the first move, to be able to undo it"""
+_default_orders: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+"""The panel slots of each main box, in the order before any reordering"""
 
 
-def _neighbour_slot(window: Gtk.Window, entry: Entry, offset: int):
-    """The slot next to the one of `entry`, if it can swap places with it"""
-    if not entry.movable:
-        return None
-    slots = []
-    for e in find_entries(window):
-        if e.slot not in slots:
-            slots.append(e.slot)
-    if entry.slot not in slots:
-        return None
-    index = slots.index(entry.slot) + offset
-    return slots[index] if 0 <= index < len(slots) else None
+def _panel_slots(window: Gtk.Window) -> list[Gtk.Widget]:
+    """The children of the main box that hold panels, top to bottom"""
+    return list(dict.fromkeys(entry.slot for entry in find_entries(window)))
 
 
-def can_move(window: Gtk.Window, entry: Entry, offset: int) -> bool:
-    """If `entry` has a neighbour to swap places with (-1: above, 1: below)"""
-    return _neighbour_slot(window, entry, offset) is not None
+def _set_order(window: Gtk.Window, slots: list[Gtk.Widget]):
+    """Arrange the panel `slots` in the places that panels take up now.
+
+    Everything else (the menu bar, header widgets) stays where it is."""
+    root = window.get_child()
+    _default_orders.setdefault(root, _panel_slots(window))
+    children = root.get_children()
+    places = [i for i, child in enumerate(children) if child in slots]
+    for place, slot in zip(places, slots, strict=True):
+        children[place] = slot
+    for position, child in enumerate(children):
+        root.reorder_child(child, position)
 
 
-def move(window: Gtk.Window, entry: Entry, offset: int) -> bool:
-    """Swap `entry` with the one above (offset -1) or below it (offset 1).
+def move(window: Gtk.Window, entry: Entry, position: int) -> bool:
+    """Move `entry` to `position` among the panels, counted from 0 at the top.
 
-    Panels never go above the menu bar, as that isn't listed. Returns whether
-    anything moved."""
-    neighbour = _neighbour_slot(window, entry, offset)
-    if neighbour is None:
+    The panels in between move up or down to make room. Panels never go above
+    the menu bar, as that isn't listed. Returns whether anything moved."""
+    slots = _panel_slots(window)
+    if not entry.movable or entry.slot not in slots:
+        return False
+    position = max(0, min(position, len(slots) - 1))
+    if slots.index(entry.slot) == position:
         return False
 
-    root = window.get_child()
-    if not _original_order:
-        _original_order.extend(root.get_children())
-    root.reorder_child(entry.slot, root.get_children().index(neighbour))
+    slots.remove(entry.slot)
+    slots.insert(position, entry.slot)
+    _set_order(window, slots)
+    names = [panel_name(e.widget) for e in find_entries(window)]
+    layout_config.setstringlist(WINDOW_SECTION, "order", names)
     return True
 
 
-def has_moved() -> bool:
-    return bool(_original_order)
+def has_moved(window: Gtk.Window) -> bool:
+    default = _default_orders.get(window.get_child())
+    return default is not None and default != _panel_slots(window)
 
 
 def restore_order(window: Gtk.Window):
-    """Put the children of the main box back where they were"""
-    root = window.get_child()
-    # Whatever was removed from the box in the meantime is skipped
-    remaining = [w for w in _original_order if w.get_parent() is root]
-    for position, widget in enumerate(remaining):
-        root.reorder_child(widget, position)
-    _original_order.clear()
+    """Put the panels back in their default order"""
+    layout_config.remove_option(WINDOW_SECTION, "order")
+    default = _default_orders.get(window.get_child())
+    if default is not None:
+        current = _panel_slots(window)
+        _set_order(window, [slot for slot in default if slot in current])
 
 
-def reset(window: Gtk.Window):
-    """Undo everything this plugin did to the panels of `window`"""
+def apply_layout(window: Gtk.Window):
+    """Apply the saved order, visibility and borders to the panels of `window`.
+
+    Sizing is applied by each `PanelSlot` itself, and the visibility of the
+    queue by its `QueuePanel`."""
+    order = layout_config.getstringlist(WINDOW_SECTION, "order", [])
+    if order:
+
+        def position(entry):
+            name = panel_name(entry.widget)
+            return order.index(name) if name in order else len(order)
+
+        entries = sorted(find_entries(window), key=position)
+        _set_order(window, list(dict.fromkeys(e.slot for e in entries)))
+
     for entry in find_entries(window):
-        set_border(entry, False)
-        if _has_class(entry.container, HIDDEN_CLASS):
-            set_shown(entry, True)
-        elif _has_class(entry.container, SHOWN_CLASS):
+        name = panel_name(entry.widget)
+        if name != "queue" and not layout_config.getboolean(name, "visible", True):
             set_shown(entry, False)
-    restore_order(window)
+        if layout_config.getboolean(name, "border", False):
+            set_border(entry, True)
 
 
-class PanelList(Gtk.Box):
-    """The preferences: a table of the panels, in the order of the UI"""
+# --- the "Layout" window
 
-    def __init__(self, plugin_cls):
+DRAG_TARGET = "application/x-quodlibet-panel"
+"""What a dragged row of the table carries: the name of its panel"""
+HIDDEN_OPACITY = 0.4
+"""How strongly the row of a hidden panel shows"""
+
+
+class _DragHandle(Gtk.EventBox):
+    """What a row of the table is dragged by"""
+
+    def __init__(self, entry: Entry):
+        super().__init__()
+        self.entry = entry
+        self.add(Gtk.Image.new_from_icon_name(Icons.OPEN_MENU, Gtk.IconSize.BUTTON))
+
+        if not entry.movable:
+            self.set_sensitive(False)
+            self.set_tooltip_text(_("It shares its place with other panels"))
+            return
+
+        self.set_tooltip_text(_("Drag to reorder"))
+        target = Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_APP, 0)
+        self.drag_source_set(
+            Gdk.ModifierType.BUTTON1_MASK, [target], Gdk.DragAction.MOVE
+        )
+        self.connect("realize", self._on_realize)
+        self.connect("drag-begin", self._on_drag_begin)
+        self.connect("drag-data-get", self._on_drag_data_get)
+
+    def _on_realize(self, widget):
+        window = self.get_window()
+        window.set_cursor(Gdk.Cursor.new_from_name(window.get_display(), "grab"))
+
+    def _on_drag_begin(self, widget, context):
+        label = Gtk.Label(label=self.entry.display_title, margin=6)
+        label.show()
+        Gtk.drag_set_icon_widget(context, label, 0, 0)
+
+    def _on_drag_data_get(self, widget, context, selection, info, time):
+        name = panel_name(self.entry.widget)
+        selection.set(selection.get_target(), 8, name.encode("ascii"))
+
+
+def _step_size_spec(value: str, amount: int, panel: Gtk.Widget) -> str:
+    match = SIZE_SPEC_RE.fullmatch(value)
+    if match is None:
+        raise ValueError("Enter a non-negative size such as 180, 12pt, or 10em")
+    parse_size_spec(value, panel)
+    number = max(Decimal(0), Decimal(match.group("value")) + amount)
+    formatted = format(number, "f")
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return f"{formatted}{match.group('unit')}"
+
+
+class PanelLayoutEditor(Gtk.Box):
+    """A table of the panels, in the order of the UI"""
+
+    def __init__(self, window):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._plugin_cls = plugin_cls
+        self._window = window
         self._table = None
         self._rows = []
+        self._row_details = []
+        self._drop_gap = None
+        self._refresh_source = 0
         self._step_shift = {}
         self._stack = None
         self._stack_handler = 0
-
-        self._hint = Gtk.Label(
-            label=_("Enable this plugin to change these settings."), xalign=0
-        )
-        self._hint.set_no_show_all(True)
-        self.pack_start(self._hint, False, True, 0)
 
         self._body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.pack_start(self._body, False, True, 0)
@@ -329,13 +455,14 @@ class PanelList(Gtk.Box):
         buttons.pack_start(self._restore, False, True, 0)
         self._body.pack_end(buttons, False, True, 0)
 
-        plugin_cls._views.add(self)
         self.connect("destroy", self._on_destroy)
         self.refresh()
         self.show_all()
 
     def _on_destroy(self, *args):
-        self._plugin_cls._views.discard(self)
+        if self._refresh_source:
+            GLib.source_remove(self._refresh_source)
+            self._refresh_source = 0
         self._watch(None)
 
     def _watch(self, stack):
@@ -356,8 +483,18 @@ class PanelList(Gtk.Box):
 
     def _update_status(self, force_entry=None):
         """Show panel mode, configured value, and visibility."""
-        for entry, visible, mode_control, mode_handler, value_entry in self._rows:
+        for row, details in zip(self._rows, self._row_details, strict=True):
+            entry, visible, visible_handler, *rest = row
+            mode_control, mode_handler, value_entry = rest
+            # Only showing the state, which must not be saved as a choice
+            visible.handler_block(visible_handler)
             visible.set_active(entry.container.get_visible())
+            visible.handler_unblock(visible_handler)
+            # Only dimmed, not made insensitive: GTK 3 reports a wrong drop
+            # position while a row is dragged over an insensitive widget
+            opacity = 1.0 if entry.container.get_visible() else HIDDEN_OPACITY
+            for widget in details:
+                widget.set_opacity(opacity)
             mode = entry.slot.get_mode() if isinstance(entry.slot, PanelSlot) else FIXED
             mode_control.handler_block(mode_handler)
             mode_control.set_active_id(mode)
@@ -393,18 +530,16 @@ class PanelList(Gtk.Box):
 
     def refresh(self):
         """Rebuild the table from the current state of the window"""
-        self._body.set_sensitive(self._plugin_cls._active)
-        self._hint.set_visible(not self._plugin_cls._active)
-
         if self._table is not None:
             self._table.destroy()
             self._table = None
         self._rows = []
+        self._row_details = []
         self._step_shift.clear()
 
-        window = app.window
-        self._restore.set_sensitive(window is not None and has_moved())
-        entries = find_entries(window) if window is not None else []
+        window = self._window
+        self._restore.set_sensitive(has_moved(window))
+        entries = find_entries(window)
         if not entries:
             table = Gtk.Label(label=_("No panels found."), xalign=0)
         else:
@@ -418,33 +553,32 @@ class PanelList(Gtk.Box):
 
     def _build_table(self, entries: list[Entry]) -> Gtk.Grid:
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        self._accept_drops(grid)
 
-        headers = [
-            _("Move"),
-            _("#"),
-            _("Panel"),
-            _("Visible"),
-            _("Sizing"),
-            _("Border"),
-        ]
-        for column, text in enumerate(headers):
+        # The column of checkboxes, between "#" and "Panel", has no header
+        headers = {0: _("Move"), 1: _("#"), 3: _("Panel"), 4: _("Sizing")}
+        headers[5] = _("Border")
+        for column, text in headers.items():
             header = Gtk.Label(xalign=0)
             header.set_markup(f"<b>{util.escape(text)}</b>")
             grid.attach(header, column, 0, 1, 1)
 
         for row, entry in enumerate(entries, start=1):
-            grid.attach(self._build_move_buttons(entry), 0, row, 1, 1)
+            grid.attach(_DragHandle(entry), 0, row, 1, 1)
 
             number = Gtk.Label(label=str(row), xalign=1)
             title = Gtk.Label(xalign=0, hexpand=True)
             title.set_tooltip_text(entry.tooltip)
             grid.attach(number, 1, row, 1, 1)
-            grid.attach(title, 2, row, 1, 1)
+            grid.attach(title, 3, row, 1, 1)
             title.set_text(entry.display_title)
 
             visible = Gtk.CheckButton(active=entry.container.get_visible())
-            visible.connect("toggled", self._on_visible_toggled, entry)
-            grid.attach(visible, 3, row, 1, 1)
+            visible.set_tooltip_text(_("Visible"))
+            visible_handler = visible.connect(
+                "toggled", self._on_visible_toggled, entry
+            )
+            grid.attach(visible, 2, row, 1, 1)
 
             sizing = Gtk.Box(spacing=2)
             mode_control = Gtk.ComboBoxText()
@@ -457,6 +591,8 @@ class PanelList(Gtk.Box):
             sizing.pack_start(mode_control, False, True, 0)
 
             value_entry = Gtk.Entry(width_chars=7)
+            # Or it would take over drags of rows that pass over it
+            value_entry.drag_dest_unset()
             value_entry.set_tooltip_text(
                 self._value_tooltip(mode_control.get_active_id())
             )
@@ -486,37 +622,114 @@ class PanelList(Gtk.Box):
             border.connect("toggled", self._on_border_toggled, entry)
             grid.attach(border, 5, row, 1, 1)
 
-            self._rows.append((entry, visible, mode_control, mode_handler, value_entry))
+            # What is greyed out while the panel is hidden
+            self._row_details.append((number, title, sizing, border))
+            self._rows.append(
+                (
+                    entry,
+                    visible,
+                    visible_handler,
+                    mode_control,
+                    mode_handler,
+                    value_entry,
+                )
+            )
 
         return grid
 
-    def _build_move_buttons(self, entry: Entry) -> Gtk.Box:
-        box = Gtk.Box()
-        box.get_style_context().add_class("linked")
-        for icon, tooltip, offset in [
-            ("go-up-symbolic", _("Move up"), -1),
-            ("go-down-symbolic", _("Move down"), 1),
-        ]:
-            button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-            button.set_tooltip_text(tooltip)
-            button.set_sensitive(can_move(app.window, entry, offset))
-            if not entry.movable:
-                button.set_tooltip_text(_("It shares its place with other panels"))
-            button.connect("clicked", self._on_move_clicked, entry, offset)
-            box.pack_start(button, False, True, 0)
-        return box
+    # --- reordering by drag and drop
 
-    def _on_move_clicked(self, button, entry, offset):
-        move(app.window, entry, offset)
-        # The order changed, so the rows and which buttons work do as well
+    def _accept_drops(self, grid: Gtk.Grid):
+        """Let rows be dropped anywhere on `grid`."""
+        target = Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_APP, 0)
+        # The line between the rows is drawn here, instead of GTK's highlight
+        grid.drag_dest_set(
+            Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP,
+            [target],
+            Gdk.DragAction.MOVE,
+        )
+        grid.connect("drag-motion", self._on_drag_motion)
+        grid.connect("drag-leave", self._on_drag_leave)
+        grid.connect("drag-data-received", self._on_drag_data_received)
+        grid.connect_after("draw", self._on_draw_drop_line)
+
+    def _row_bounds(self, grid: Gtk.Grid) -> list[tuple[int, int]]:
+        """The top and bottom of each panel row, relative to `grid`."""
+        bounds = []
+        for row in range(1, len(self._rows) + 1):
+            # The sizing controls are the tallest cell of a row
+            cell = grid.get_child_at(4, row)
+            _x, top = cell.translate_coordinates(grid, 0, 0)
+            bounds.append((top, top + cell.get_allocated_height()))
+        return bounds
+
+    def _gap_at(self, grid: Gtk.Grid, y: int) -> int:
+        """The gap between rows that is nearest to `y`: 0 is above the first."""
+        return sum(y > (top + bottom) / 2 for top, bottom in self._row_bounds(grid))
+
+    def _set_drop_gap(self, grid: Gtk.Grid, gap: int | None):
+        if gap != self._drop_gap:
+            self._drop_gap = gap
+            grid.queue_draw()
+
+    def _on_drag_motion(self, grid, context, x, y, time):
+        self._set_drop_gap(grid, self._gap_at(grid, y))
+        # Let GTK go on to set the drag status
+        return False
+
+    def _on_drag_leave(self, grid, context, time):
+        self._set_drop_gap(grid, None)
+
+    def _on_drag_data_received(self, grid, context, x, y, selection, info, time):
+        name = (selection.get_data() or b"").decode("ascii")
+        moved = self._drop_panel(name, self._gap_at(grid, y))
+        context.finish(moved, False, time)
+
+    def _drop_panel(self, name: str, gap: int) -> bool:
+        """Move the panel called `name` into the `gap` between two rows."""
+        entries = [row[0] for row in self._rows]
+        names = [panel_name(entry.widget) for entry in entries]
+        if name not in names:
+            return False
+        source = names.index(name)
+        # Taking the row out moves the gaps below it up by one
+        position = gap - 1 if gap > source else gap
+        if not move(self._window, entries[source], position):
+            return False
+        # Not right away: the table holds the widget that is being dragged
+        if not self._refresh_source:
+            self._refresh_source = GLib.idle_add(self._on_refresh_idle)
+        return True
+
+    def _on_refresh_idle(self):
+        self._refresh_source = 0
         self.refresh()
+        return GLib.SOURCE_REMOVE
+
+    def _on_draw_drop_line(self, grid, cairo_context):
+        bounds = self._row_bounds(grid) if self._drop_gap is not None else []
+        if not bounds:
+            return False
+        if self._drop_gap < len(bounds):
+            y = bounds[self._drop_gap][0] - grid.get_row_spacing() / 2
+        else:
+            y = bounds[-1][1]
+        context = grid.get_style_context()
+        found, color = context.lookup_color("theme_selected_bg_color")
+        if not found:
+            color = context.get_color(context.get_state())
+        Gdk.cairo_set_source_rgba(cairo_context, color)
+        cairo_context.rectangle(0, y - 1, grid.get_allocated_width(), 2)
+        cairo_context.fill()
+        return False
 
     def _on_restore_clicked(self, button):
-        restore_order(app.window)
+        restore_order(self._window)
         self.refresh()
 
     def _on_visible_toggled(self, button, entry):
         set_shown(entry, button.get_active())
+        self._update_status()
 
     def _on_mode_changed(self, control, entry):
         if isinstance(entry.slot, PanelSlot):
@@ -590,54 +803,22 @@ class PanelList(Gtk.Box):
         set_border(entry, button.get_active())
 
 
-class PanelDebugger(EventPlugin):
-    PLUGIN_ID = "PanelDebugger"
-    PLUGIN_NAME = _("Panel Debugger")
-    PLUGIN_DESC = _(
-        "Lists the panels of the main window, top to bottom. Each panel can be "
-        "hidden, have a border drawn around it, moved, or assigned a sizing mode. "
-        "Locked and Fixed panels keep their size; Proportional panels share the "
-        "remaining space. Sizing choices are saved when the plugin is disabled."
-    )
-    PLUGIN_ICON = Icons.APPLICATION_UTILITIES
+class LayoutWindow(UniqueWindow, PersistentWindowMixin):
+    """Holds the `PanelLayoutEditor` of the main window.
 
-    _active = False
-    _provider = None
-    _views = weakref.WeakSet()
-    """The open preference lists, so that they can follow enabling/disabling"""
+    It is not modal, so that changes can be seen and tried out right away.
+    Closing it keeps them.
+    """
 
-    def enabled(self):
-        cls = type(self)
-        if cls._provider is None:
-            provider = Gtk.CssProvider()
-            provider.load_from_data(BORDER_CSS)
-            Gtk.StyleContext.add_provider_for_screen(
-                Gdk.Screen.get_default(),
-                provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-            )
-            cls._provider = provider
-        cls._active = True
-        self._refresh_views()
+    def __init__(self, parent):
+        if self.is_not_unique():
+            return
+        super().__init__(dialog=False)
+        self.set_title(_("Layout"))
+        self.set_border_width(12)
+        self.set_transient_for(parent)
+        self.enable_window_tracking("layout")
 
-    def disabled(self):
-        cls = type(self)
-        if app.window is not None:
-            reset(app.window)
-        _original_order.clear()
-        if cls._provider is not None:
-            Gtk.StyleContext.remove_provider_for_screen(
-                Gdk.Screen.get_default(), cls._provider
-            )
-            cls._provider = None
-        cls._active = False
-        self._refresh_views()
-
-    @classmethod
-    def _refresh_views(cls):
-        for view in list(cls._views):
-            view.refresh()
-
-    @classmethod
-    def PluginPreferences(cls, parent):  # noqa
-        return PanelList(cls)
+        self.editor = PanelLayoutEditor(parent)
+        self.add(self.editor)
+        self.editor.show()

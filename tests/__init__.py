@@ -109,6 +109,9 @@ def init_fake_app() -> None:
     from quodlibet.qltk.quodlibetwindow import QuodLibetWindow, PlayerOptions
     from quodlibet.util.cover import CoverManager
 
+    from quodlibet.qltk.layouteditor import init_layout
+
+    init_layout()
     browsers.init()
     app.name = "Quod Libet"
     app.id = "io.github.quodlibet.QuodLibet"

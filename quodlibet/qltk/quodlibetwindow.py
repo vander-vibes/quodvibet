@@ -34,6 +34,12 @@ from quodlibet.qltk.getstring import GetStringDialog
 from quodlibet.qltk.bookmarks import EditBookmarks
 from quodlibet.qltk.shortcuts import show_shortcuts
 from quodlibet.qltk.information import Information
+from quodlibet.qltk.layouteditor import (
+    LayoutWindow,
+    apply_layout,
+    layout_config,
+    panel_name,
+)
 from quodlibet.qltk.legacy import LegacyMainWindowMixin
 from quodlibet.qltk.msg import ErrorMessage, WarningMessage
 from quodlibet.qltk.playorder import (
@@ -325,9 +331,6 @@ MENU = """
       <menuitem action='AddFiles' always-show-image='true'/>
       <menuitem action='AddLocation' always-show-image='true'/>
       <separator/>
-      <menuitem action='Preferences' always-show-image='true'/>
-      <menuitem action='Plugins' always-show-image='true'/>
-      <separator/>
       <menuitem action='RefreshLibrary' always-show-image='true'/>
       <separator/>
       <menuitem action='Quit' always-show-image='true'/>
@@ -359,6 +362,13 @@ MENU = """
       <separator />
 
       %(views)s
+    </menu>
+
+    <menu action='Settings'>
+      <menuitem action='Preferences' always-show-image='true'/>
+      <menuitem action='Plugins' always-show-image='true'/>
+      <separator/>
+      <menuitem action='Layout' always-show-image='true'/>
     </menu>
 
     <menu action='Help'>
@@ -462,13 +472,9 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         self.playback_panel = PlaybackPanel(self, player, library)
         self.playback_panel.show_all()
-        self.playback_slot = PanelSlot(
+        self.playback_slot = self._create_slot(
             self.playback_panel,
-            "memory",
-            mode_option="playback_panel_mode",
             default_mode=FIXED,
-            size_option="playback_panel_size",
-            weight_option="playback_panel_weight",
         )
         main_box.pack_start(self.playback_slot, False, True, 0)
         main_box.register_panel(self.playback_slot)
@@ -478,41 +484,30 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         # Each panel has its own slot in the window, over the full width. The
         # slots are plain containers, so the panels can be moved and resized
-        # independently (see the Panel Debugger plugin).
-        self.sidebar_slot = PanelSlot(
+        # independently (see the Layout window).
+        self.sidebar_slot = self._create_slot(
             self.sidebar_panel,
-            "memory",
             grip_edge=Gtk.PositionType.BOTTOM,
-            mode_option="sidebar_panel_mode",
             default_mode=FIXED,
-            size_option="sidebar_panel_size",
-            weight_option="sidebar_panel_weight",
         )
         main_box.pack_start(self.sidebar_slot, False, True, 0)
         main_box.register_panel(self.sidebar_slot)
 
         # By default, the browser absorbs the space left by the fixed-size
-        # panels. Other panels can also be made Proportional in the debugger.
-        self.browser_slot = PanelSlot(
+        # panels. Other panels can also be made Proportional in the Layout window.
+        self.browser_slot = self._create_slot(
             self.browser_panel,
-            "memory",
-            mode_option="browser_panel_mode",
             default_mode=PROPORTIONAL,
-            weight_option="browser_panel_weight",
         )
         main_box.pack_start(self.browser_slot, False, True, 0)
         main_box.register_panel(self.browser_slot)
 
-        self.queue_slot = PanelSlot(
+        self.queue_slot = self._create_slot(
             self.queue_panel,
-            "memory",
             grip_edge=Gtk.PositionType.TOP,
             takes_share=self.queue_panel.get_expanded,
             on_expand=lambda: self.queue_panel.set_expanded(True),
-            mode_option="queue_panel_mode",
             default_mode=FIXED,
-            size_option="queue_panel_size",
-            weight_option="queue_panel_weight",
         )
         main_box.pack_start(self.queue_slot, False, True, 0)
         main_box.register_panel(self.queue_slot)
@@ -523,13 +518,9 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         self.order = play_order
         self.status_bar = self.utility_panel.status_bar
 
-        self.utility_slot = PanelSlot(
+        self.utility_slot = self._create_slot(
             self.utility_panel,
-            "memory",
-            mode_option="utility_panel_mode",
             default_mode=LOCKED,
-            size_option="utility_panel_size",
-            weight_option="utility_panel_weight",
         )
         main_box.pack_start(self.utility_slot, False, True, 0)
         main_box.register_panel(self.utility_slot)
@@ -552,6 +543,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         self.ui = ui
 
         main_box.show_all()
+        apply_layout(self)
 
         self._playback_error_dialog = None
         connect_destroy(player, "song-started", self.__song_started)
@@ -605,6 +597,19 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         self.enable_window_tracking("quodlibet")
 
+    @staticmethod
+    def _create_slot(panel, **kwargs):
+        """A `PanelSlot` which keeps its settings in the layout file"""
+        return PanelSlot(
+            panel,
+            panel_name(panel),
+            store=layout_config,
+            mode_option="mode",
+            size_option="size",
+            weight_option="weight",
+            **kwargs,
+        )
+
     def hide_sidebar(self):
         self.sidebar_panel.hide()
 
@@ -622,7 +627,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         """Add a full-width widget below the playback panel.
 
         This is a stable place for plugin widgets that should stay attached to
-        the window header, independent of where the Panel Debugger moves the
+        the window header, independent of where the Layout window moves the
         panels. The widget is shown and returned.
 
         Args:
@@ -680,7 +685,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         item = self.ui.get_widget("/Menu/Help/About")
         osx_app.insert_app_menu_item(item, 0)
         osx_app.insert_app_menu_item(Gtk.SeparatorMenuItem(), 1)
-        item = self.ui.get_widget("/Menu/File/Preferences")
+        item = self.ui.get_widget("/Menu/Settings/Preferences")
         osx_app.insert_app_menu_item(item, 2)
         quit_item = self.ui.get_widget("/Menu/File/Quit")
         quit_item.hide()
@@ -843,6 +848,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
             ag.add_action(Action(name="View", label=_("_View")))
             ag.add_action(Action(name="Browse", label=_("_Browse")))
             ag.add_action(Action(name="Control", label=_("_Control")))
+            ag.add_action(Action(name="Settings", label=_("Se_ttings")))
             ag.add_action(Action(name="Help", label=_("_Help")))
 
         ag = Gtk.ActionGroup.new("QuodLibetWindowActions")
@@ -880,6 +886,12 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         act = Action(name="Plugins", label=_("_Plugins"), icon_name=Icons.SYSTEM_RUN)
         act.connect("activate", self.__plugins)
+        ag.add_action(act)
+
+        act = Action(
+            name="Layout", label=_("_Layout"), icon_name=Icons.APPLICATION_UTILITIES
+        )
+        act.connect("activate", self.__layout)
         ag.add_action(act)
 
         act = Action(name="Quit", label=_("_Quit"), icon_name=Icons.APPLICATION_EXIT)
@@ -1260,6 +1272,10 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
     def __plugins(self, activator):
         window = PluginWindow(self)
+        window.show()
+
+    def __layout(self, activator):
+        window = LayoutWindow(self)
         window.show()
 
     def open_location(self, action):

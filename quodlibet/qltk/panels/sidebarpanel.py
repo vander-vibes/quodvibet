@@ -11,6 +11,7 @@
 from gi.repository import Gtk
 
 from quodlibet import print_d
+from quodlibet.qltk.layouteditor import layout_config
 from quodlibet.qltk.x import Notebook
 
 
@@ -69,3 +70,6 @@ class SidebarPanel(Notebook):
         self.set_no_show_all(False)
         self.show_all()
         self.set_no_show_all(True)
+        # A new page must not bring back a panel hidden in the Layout window
+        if not layout_config.getboolean("sidebar", "visible", True):
+            self.hide()

@@ -71,7 +71,6 @@ INITIAL: dict[str, dict[str, str]] = {
         "volume": "1.0",
         # browser name
         "browser": "PanedBrowser",
-        "queue": "false",
         "queue_expanded": "false",
         "shufflequeue": "false",
         "queue_stop_at_end": "false",

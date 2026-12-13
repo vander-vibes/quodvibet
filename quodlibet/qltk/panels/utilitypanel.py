@@ -61,12 +61,12 @@ class QueueButton(HighlightToggleButton):
 class UtilityPanel(Gtk.HBox):
     """A strip of auxiliary controls and status information.
 
-    It is deliberately not called a status bar: the debugger can move it, and
+    It is deliberately not called a status bar: the Layout window can move it, and
     what it contains may change. It holds the play-order controls, the status
     and task display, and the queue toggle.
 
     The widgets sit in an inner row with margins. That keeps the padding
-    inside the panel, so the Panel Debugger can draw a border around the whole
+    inside the panel, so the Layout window can draw a border around the whole
     panel instead of around an inset child.
     """
 

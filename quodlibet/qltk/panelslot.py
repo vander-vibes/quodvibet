@@ -8,13 +8,13 @@
 """A resizable slot for one panel in the main window.
 
 Panels are packed directly into the main window's box, so that each one can be
-moved on its own (see the Panel Debugger plugin). Each panel is wrapped in a
+moved on its own (see the Layout window). Each panel is wrapped in a
 `PanelSlot`, which remembers its sizing mode and optionally provides a grip.
 A `PanelStack` allocates the children: Locked and Fixed panels retain their
 size, while Proportional panels share the remaining space.
 
 The slot is deliberately a plain container and not in
-`quodlibet.qltk.panels`: the debugger treats every class in that package as a
+`quodlibet.qltk.panels`: the Layout window treats every class in that package as a
 panel, so it looks for the panel inside the slot instead.
 """
 
@@ -106,7 +106,8 @@ class PanelSlot(Gtk.Bin):
 
     The panel keeps all of its own behaviour; the slot only adds a grip and
     translates between the configured size and the panel's allocation. Size
-    and mode are stored in the main window's config section.
+    mode and weight are stored in `section` of `store` (a `Config`, or the
+    main config by default).
 
     `grip_edge` is the preferred side for a slot. The slot has a handle on
     both edges; a `PanelStack` shows the preferred one for Fixed panels.
@@ -125,6 +126,7 @@ class PanelSlot(Gtk.Bin):
         panel,
         section,
         *,
+        store=config,
         grip_edge=Gtk.PositionType.BOTTOM,
         takes_share=None,
         on_expand=None,
@@ -137,6 +139,7 @@ class PanelSlot(Gtk.Bin):
         super().__init__()
         self._panel = panel
         self._section = section
+        self._store = store
         self._share_wanted = takes_share
         self._on_expand = on_expand
         self._mode_option = mode_option
@@ -144,10 +147,12 @@ class PanelSlot(Gtk.Bin):
         self._weight_option = weight_option
         self._mode = self._load_mode(default_mode)
         self._size_spec = (
-            config.get(section, size_option, None) if size_option is not None else None
+            self._store.get(section, size_option, None)
+            if size_option is not None
+            else None
         )
         self._weight = (
-            config.getfloat(section, weight_option, default_weight)
+            self._store.getfloat(section, weight_option, default_weight)
             if weight_option is not None
             else default_weight
         )
@@ -210,11 +215,11 @@ class PanelSlot(Gtk.Bin):
     def _load_mode(self, default):
         if default not in SIZING_MODES:
             raise ValueError(f"Invalid default panel sizing mode: {default}")
-        if self._mode_option is None or not config.has_option(
+        if self._mode_option is None or not self._store.has_option(
             self._section, self._mode_option
         ):
             return default
-        mode = config.get(self._section, self._mode_option)
+        mode = self._store.get(self._section, self._mode_option)
         if mode not in SIZING_MODES:
             raise ValueError(f"Invalid panel sizing mode: {mode}")
         return mode
@@ -229,7 +234,7 @@ class PanelSlot(Gtk.Bin):
             return
         self._mode = mode
         if self._mode_option is not None:
-            config.set(self._section, self._mode_option, mode)
+            self._store.set(self._section, self._mode_option, mode)
         self.queue_resize()
         parent = self.get_parent()
         if isinstance(parent, PanelStack):
@@ -251,7 +256,7 @@ class PanelSlot(Gtk.Bin):
         # Also when unchanged: a live (unsaved) value set during a drag must
         # still be saved when the drag is committed.
         if persist and self._size_option is not None:
-            config.set(self._section, self._size_option, spec)
+            self._store.set(self._section, self._size_option, spec)
         if unchanged:
             return size
         self.queue_resize()
@@ -283,7 +288,7 @@ class PanelSlot(Gtk.Bin):
             return
         self._weight = weight
         if self._weight_option is not None:
-            config.set(self._section, self._weight_option, str(weight))
+            self._store.set(self._section, self._weight_option, str(weight))
         self.queue_resize()
         parent = self.get_parent()
         if isinstance(parent, PanelStack):
