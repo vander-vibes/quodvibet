@@ -520,6 +520,19 @@ class PanelStack(Gtk.Box):
         self._update_grips()
         self.queue_resize()
 
+    def unregister_panel(self, widget):
+        """Take a registered child out of the stack again."""
+        if widget not in self._registered:
+            return
+        self._registered.discard(widget)
+        widget.disconnect_by_func(self._on_child_changed)
+        widget.disconnect_by_func(self._on_child_changed)
+        self.remove(widget)
+        self._resize_state = None
+        self._update_grips()
+        self._schedule_fit()
+        self.queue_resize()
+
     # --- sizing modes
 
     def proportional_slots(self):

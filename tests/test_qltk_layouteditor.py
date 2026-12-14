@@ -6,13 +6,16 @@
 # (at your option) any later version.
 
 import os
+import sys
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 from gi.repository import Gdk, Gtk
 
 from quodlibet import app, config, player
-from quodlibet.qltk import layouteditor
+from quodlibet.plugins.gui import UserInterfacePlugin
+from quodlibet.qltk import layouteditor, panels
 from quodlibet.qltk.layouteditor import LayoutWindow, PanelLayoutEditor
 from quodlibet.library import SongFileLibrary, SongLibrarian
 from quodlibet.qltk.notif import TaskController
@@ -23,7 +26,23 @@ from tests import TestCase, destroy_fake_app, init_fake_app, mkdtemp, run_gtk_lo
 
 
 class TPanelLayout(TestCase):
+    def _forget_panels(self):
+        panels.__path__.remove(self.panel_dir)
+        for filename in os.listdir(self.panel_dir):
+            name = filename.removesuffix(".py")
+            sys.modules.pop(f"{panels.__name__}.{name}", None)
+            if hasattr(panels, name):
+                delattr(panels, name)
+
     def setUp(self):
+        self.panel_dir = mkdtemp()
+        panels.__path__.append(self.panel_dir)
+        patcher = mock.patch.object(
+            layouteditor, "panels_directory", return_value=self.panel_dir
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._forget_panels)
         self.mod = layouteditor
         config.init()
         init_fake_app()
@@ -521,7 +540,7 @@ class TPanelLayout(TestCase):
         }
 
     def _sizing_controls(self, grid, row):
-        sizing = self._cell(grid, row, 4)
+        sizing = self._cell(grid, row, 5)
         children = sizing.get_children()
         return (
             next(c for c in children if isinstance(c, Gtk.ComboBoxText)),
@@ -535,14 +554,14 @@ class TPanelLayout(TestCase):
         assert isinstance(grid, Gtk.Grid)
         # header + five rows
         rows = {grid.child_get_property(c, "top-attach") for c in grid.get_children()}
-        assert rows == {0, 1, 2, 3, 4, 5}
+        assert rows == {0, 1, 2, 3, 4, 5, 6}  # the last has "+"
         titles = self._row_titles(grid)
         assert self._headers(grid) == {
             0: "Move",
             1: "#",
             3: "Panel",
-            4: "Sizing",
-            5: "Border",
+            5: "Sizing",
+            6: "Border",
         }
         assert titles[1] == "Playback"
         assert titles[2] == "Sidebar"
@@ -576,7 +595,7 @@ class TPanelLayout(TestCase):
         border.set_active(True)
         assert self.mod.has_border(top)
 
-        sizing = self._cell(grid, 1, 4)
+        sizing = self._cell(grid, 1, 5)
         mode = next(c for c in sizing.get_children() if isinstance(c, Gtk.ComboBoxText))
         value = next(c for c in sizing.get_children() if isinstance(c, Gtk.Entry))
         assert mode.get_active_id() == "fixed"
@@ -634,7 +653,7 @@ class TPanelLayout(TestCase):
         entries = self._entries()
         modes = ("locked", "fixed", "proportional")
         for entry in entries:
-            sizing = self._cell(grid, self._row_of(entry.title), 4)
+            sizing = self._cell(grid, self._row_of(entry.title), 5)
             mode = next(
                 c for c in sizing.get_children() if isinstance(c, Gtk.ComboBoxText)
             )
@@ -650,7 +669,7 @@ class TPanelLayout(TestCase):
         self._show_panels()
         prefs = PanelLayoutEditor(self.window)
         grid = prefs._table
-        sizing = self._cell(grid, self._row_of("SidebarPanel"), 4)
+        sizing = self._cell(grid, self._row_of("SidebarPanel"), 5)
         mode = next(c for c in sizing.get_children() if isinstance(c, Gtk.ComboBoxText))
         value = next(c for c in sizing.get_children() if isinstance(c, Gtk.Entry))
 
@@ -781,7 +800,7 @@ class TPanelLayout(TestCase):
         prefs = PanelLayoutEditor(self.window)
         grid = prefs._table
         row = self._row_of("QueuePanel")
-        sizing = self._cell(grid, row, 4)
+        sizing = self._cell(grid, row, 5)
         mode = next(c for c in sizing.get_children() if isinstance(c, Gtk.ComboBoxText))
         visible = self._cell(grid, row, 2)
         assert visible.get_sensitive()
@@ -831,15 +850,15 @@ class TPanelLayout(TestCase):
             0: "Move",
             1: "#",
             3: "Panel",
-            4: "Sizing",
-            5: "Border",
+            5: "Sizing",
+            6: "Border",
         }
         assert not any(
             isinstance(child, Gtk.Label) and child.get_text() == "Handles"
             for child in grid.get_children()
         )
         assert all(
-            grid.child_get_property(child, "left-attach") < 6
+            grid.child_get_property(child, "left-attach") < 8
             for child in grid.get_children()
         )
         prefs.destroy()
@@ -860,6 +879,406 @@ class TPanelLayout(TestCase):
             assert handle.drag_source_get_target_list() is not None
         editor.destroy()
 
+    def _menu(self, editor):
+        """The entries of the "+" menu, `None` for the divider"""
+        # Kept, as its entries do nothing once the menu is gone
+        self._open_menu = menu = editor._build_add_menu()
+        return {
+            None
+            if isinstance(i, Gtk.SeparatorMenuItem)
+            else (i.panel.title if hasattr(i, "panel") else i.get_label()): i
+            for i in menu.get_children()
+        }
+
+    def _click_add(self, editor, name):
+        with mock.patch.object(editor, "_ask", return_value=name):
+            self._menu(editor)["-blank panel-"].activate()
+        run_gtk_loop()
+
+    def _discard(self, editor, title, confirmed=True):
+        item = self._menu(editor)[title]
+        with mock.patch.object(editor, "_confirm", return_value=confirmed) as ask:
+            editor._discard(item.panel)
+        run_gtk_loop()
+        return ask.call_args[0][0]
+
+    def test_only_added_panels_have_a_close_button(self):
+        editor = PanelLayoutEditor(self.window)
+        self._click_add(editor, "Lyrics")
+        self._cell(editor._table, 6, 7).clicked()
+        items = self._menu(editor)
+        assert items["Lyrics"].panel.discard
+        for label in ["-blank panel-", "Playback", "Queue"]:
+            assert not hasattr(items[label], "panel")
+        editor.destroy()
+
+    def test_delete_a_blank_panel(self):
+        editor = PanelLayoutEditor(self.window)
+        self._click_add(editor, "Lyrics")
+        self._drop(editor, "lyrics", 0)
+        self._cell(editor._table, 1, 7).clicked()
+        path = self._source("lyricspanel.py")
+
+        question = self._discard(editor, "Lyrics", confirmed=False)
+        assert path in question.detail
+        assert os.path.exists(path)
+
+        self._discard(editor, "Lyrics")
+        assert not os.path.exists(path)
+        assert "Lyrics" not in self._menu(editor)
+        assert not self.mod.layout_config.has_section("lyrics")
+        editor.destroy()
+
+    def test_a_deleted_panel_is_written_anew(self):
+        entry = self.mod.add_panel(self.window, "Lyrics")
+        with open(self._source("lyricspanel.py"), "a", encoding="utf-8") as handle:
+            handle.write("\nLyricsPanel.display_title = 'Old'\n")
+        self.mod.remove_panel(self.window, entry)
+        self.mod.delete_panel(self.window, "lyrics")
+        again = self.mod.add_panel(self.window, "Lyrics")
+        assert type(again.widget).display_title == "Lyrics"
+
+    def test_panels_that_cannot_be_deleted(self):
+        self.mod.add_panel(self.window, "Lyrics")
+        for name in ["lyrics", "queue", "plugin"]:
+            with self.assertRaises(ValueError):
+                self.mod.delete_panel(self.window, name)
+        assert os.path.exists(self._source("lyricspanel.py"))
+
+    def test_closing_a_plugin_panel_disables_the_plugin(self):
+        class Plugin(UserInterfacePlugin):
+            pass
+
+        plugin = SimpleNamespace(cls=Plugin, id="Fake", name="Fake")
+        enabled = {"Fake"}
+
+        def enable(plugin, status):
+            if status:
+                enabled.add(plugin.id)
+                self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
+            else:
+                enabled.discard(plugin.id)
+                self.mod.remove_plugin_panel(self.window, "Fake")
+
+        manager = mock.Mock(plugins=[plugin])
+        manager.enabled.side_effect = lambda p: p.id in enabled
+        manager.enable.side_effect = enable
+        with mock.patch.object(self.mod.PluginManager, "instance", manager):
+            self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
+            editor = PanelLayoutEditor(self.window)
+            self._cell(editor._table, 6, 7).clicked()
+
+            self._discard(editor, "Fake")
+            assert not enabled
+            manager.save.assert_called_with()
+            # still offered, to enable it, but with nothing to close
+            item = self._menu(editor)["Fake"]
+            assert item.panel.discard is None
+
+            item.activate()
+            assert self._titles()[-1] == "PluginPanel"
+        editor.destroy()
+
+    def test_add_menu_order(self):
+        self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
+        editor = PanelLayoutEditor(self.window)
+        self._cell(editor._table, 6, 7).clicked()
+        items = self._menu(editor)
+        assert list(items) == [
+            "-blank panel-",
+            "Playback",
+            "Browser",
+            "Queue",
+            "Utility",
+            None,
+            "Fake",
+        ]
+        # default panels which are shown can't be added again
+        assert not items["Playback"].get_sensitive()
+        assert items["Queue"].get_sensitive()
+        items["Queue"].activate()
+        assert self.window.queue_slot.get_visible()
+        editor.destroy()
+
+    def test_add_menu_with_nothing_else(self):
+        editor = PanelLayoutEditor(self.window)
+        items = self._menu(editor)
+        assert list(items)[-2:] == [None, "(none)"]
+        assert not items["(none)"].get_sensitive()
+        editor.destroy()
+
+    def test_removed_blank_panel_is_offered_again(self):
+        editor = PanelLayoutEditor(self.window)
+        self._click_add(editor, "lyrics viewer")
+        self._cell(editor._table, 6, 7).clicked()
+        self._menu(editor)["Lyrics viewer"].activate()
+        assert self._titles()[-1] == "LyricsViewerPanel"
+        editor.destroy()
+
+    def test_remove_and_restore_a_plugin_panel(self):
+        content = Gtk.Label(label="content")
+        self.mod.add_plugin_panel(self.window, "Thumb Rating", "Rating", content)
+        entry = self._entries()[-1]
+        assert entry.display_title == "Rating"
+        assert entry.added
+        assert entry.slot.get_size_spec() == "150px"
+
+        self.mod.remove_panel(self.window, entry)
+        assert len(self._entries()) == 5
+        names = self.mod.layout_config.getstringlist("window", "removed_panels")
+        assert names == ["plugin-thumbrating"]
+
+        editor = PanelLayoutEditor(self.window)
+        self._menu(editor)["Rating"].activate()
+        assert len(self._entries()) == 6
+        assert content.get_visible()
+        assert content.get_toplevel() is self.window
+        editor.destroy()
+
+    def test_disabled_plugin_keeps_its_place_and_settings(self):
+        def enable():
+            self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
+
+        enable()
+        entry = self._entries()[-1]
+        self.mod.move(self.window, entry, 1)
+        entry.slot.set_size_spec("90px")
+        self.mod.set_shown(entry, False)
+        self.mod.remove_plugin_panel(self.window, "Fake")
+        assert len(self._entries()) == 5
+        # a new order is saved while it is gone
+        self.mod.move(self.window, self._entries()[-1], 0)
+
+        enable()
+        titles = [e.display_title for e in self._entries()]
+        assert titles.index("Fake") == titles.index("Playback") + 1
+        entry = self._entries()[titles.index("Fake")]
+        assert entry.slot.get_size_spec() == "90px"
+        assert not entry.container.get_visible()
+
+    def test_the_table_follows_plugins(self):
+        editor = PanelLayoutEditor(self.window)
+        self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
+        run_gtk_loop()
+        assert self._row_titles(editor._table)[6] == "Fake"
+        self.mod.remove_plugin_panel(self.window, "Fake")
+        run_gtk_loop()
+        assert 6 not in self._row_titles(editor._table)
+        editor.destroy()
+
+    def test_the_menu_enables_a_plugin(self):
+        class Plugin(UserInterfacePlugin):
+            pass
+
+        plugin = SimpleNamespace(cls=Plugin, id="Fake", name="Fake")
+        manager = mock.Mock(plugins=[plugin])
+        manager.enabled.return_value = False
+        with mock.patch.object(self.mod.PluginManager, "instance", manager):
+            editor = PanelLayoutEditor(self.window)
+            self._menu(editor)["Fake"].activate()
+        manager.enable.assert_called_once_with(plugin, True)
+        manager.save.assert_called_once_with()
+        editor.destroy()
+
+    def _source(self, filename):
+        return os.path.join(self.panel_dir, filename)
+
+    def test_add_creates_a_source_file(self):
+        editor = PanelLayoutEditor(self.window)
+        self._click_add(editor, "lyrics viewer")
+        path = self._source("lyricsviewerpanel.py")
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+        compile(source, path, "exec")
+        assert "class LyricsViewerPanel(Gtk.Box):" in source
+        entry = self._entries()[-1]
+        assert entry.display_title == "Lyrics viewer"
+        assert entry.added and entry.widget.get_visible()
+        assert entry.slot.get_size_spec() == "60px"
+        assert path in entry.tooltip
+        assert self._cell(editor._table, 6, 7) is not None
+        assert not self.mod.has_moved(self.window)
+        editor.destroy()
+
+    def test_cancelling_adds_nothing(self):
+        editor = PanelLayoutEditor(self.window)
+        self._click_add(editor, None)
+        assert len(self._entries()) == 5
+        assert not os.listdir(self.panel_dir)
+        editor.destroy()
+
+    def test_names_that_cannot_be_used(self):
+        self.mod.add_panel(self.window, "Lyrics")
+        for name in ["", "  ", "1st", "a.b", "../x", "ü", "window", "Browser"]:
+            with self.assertRaises(ValueError):
+                self.mod.add_panel(self.window, name)
+        with self.assertRaises(ValueError):
+            self.mod.add_panel(self.window, "lyrics panel")
+        assert os.listdir(self.panel_dir).count("lyricspanel.py") == 1
+        assert len(self._entries()) == 6
+
+    def test_an_error_is_shown(self):
+        editor = PanelLayoutEditor(self.window)
+        with mock.patch.object(editor, "_show_error") as show:
+            self._click_add(editor, "Browser")
+        assert show.called
+        editor.destroy()
+
+    def test_remove_keeps_the_source_file(self):
+        editor = PanelLayoutEditor(self.window)
+        children = self.window.get_child().get_children()
+        self._click_add(editor, "Lyrics")
+        self._drop(editor, "lyrics", 0)
+        self._cell(editor._table, 1, 7).clicked()
+        run_gtk_loop()
+        config_ = self.mod.layout_config
+        assert not config_.has_section("lyrics")
+        assert "lyrics" not in config_.getstringlist("window", "order")
+        assert config_.getstringlist("window", "added_panels") == []
+        assert self.window.get_child().get_children() == children
+        assert os.path.exists(self._source("lyricspanel.py"))
+        editor.destroy()
+
+    def test_adding_again_uses_the_existing_file(self):
+        entry = self.mod.add_panel(self.window, "Lyrics")
+        self.mod.remove_panel(self.window, entry)
+        with open(self._source("lyricspanel.py"), "a", encoding="utf-8") as handle:
+            handle.write("# my work\n")
+        self.mod.add_panel(self.window, "Lyrics")
+        with open(self._source("lyricspanel.py"), encoding="utf-8") as handle:
+            assert handle.read().endswith("# my work\n")
+
+    def _listed(self):
+        return [e.display_title for e in self.mod.listed_entries(self.window)]
+
+    def test_every_row_can_be_removed(self):
+        editor = PanelLayoutEditor(self.window)
+        for row in range(1, 6):
+            assert self._cell(editor._table, row, 7) is not None
+        editor.destroy()
+
+    def test_remove_and_add_a_default_panel(self):
+        editor = PanelLayoutEditor(self.window)
+        children = self.window.get_child().get_children()
+        self._cell(editor._table, 1, 7).clicked()
+        assert "Playback" not in self._listed()
+        assert "Playback" not in self._row_titles(editor._table).values()
+        assert not self.window.playback_slot.get_visible()
+        # the window still has it
+        assert self.window.get_child().get_children() == children
+
+        item = self._menu(editor)["Playback"]
+        assert item.get_sensitive()
+        item.activate()
+        assert self._listed()[0] == "Playback"
+        assert self.window.playback_slot.get_visible()
+        editor.destroy()
+
+    def test_the_queue_button_brings_back_a_removed_queue(self):
+        editor = PanelLayoutEditor(self.window)
+        self.mod.remove_panel(self.window, self._entry("QueuePanel"))
+        editor.refresh()
+        assert "Queue" not in self._listed()
+        self.window.queue_slot.set_panel_visible(True)
+        run_gtk_loop()
+        assert "Queue" in self._listed()
+        assert "Queue" in self._row_titles(editor._table).values()
+        editor.destroy()
+
+    def test_every_panel_removed(self):
+        editor = PanelLayoutEditor(self.window)
+        for _number in range(5):
+            self._cell(editor._table, 1, 7).clicked()
+            run_gtk_loop()
+        assert not self._listed()
+        # the "+" button is still there to add them again
+        self._menu(editor)["Utility"].activate()
+        assert self._listed() == ["Utility"]
+        editor.destroy()
+
+    def test_dropping_with_a_removed_panel(self):
+        editor = PanelLayoutEditor(self.window)
+        self.mod.remove_panel(self.window, self._entry("SidebarPanel"))
+        editor.refresh()
+        assert self._drop(editor, "playback", 2)
+        assert self._listed()[:2] == ["Browser", "Playback"]
+        editor.destroy()
+
+    def test_removed_default_panels_stay_removed(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        for name in ["PlaybackPanel", "QueuePanel", "SidebarPanel"]:
+            self.mod.remove_panel(self.window, self._entry(name))
+        self.mod.save_layout()
+
+        self.window.destroy()
+        self.mod.init_layout(path)
+        self.window = app.window = QuodLibetWindow(
+            self.library, self.player, headless=True
+        )
+
+        assert self._listed() == ["Browser", "Utility"]
+        assert not self.window.playback_slot.get_visible()
+        # a plugin using the sidebar doesn't bring it back
+        self.window.add_sidebar(Gtk.Label(label="a page"), "Page")
+        assert not self.window.sidebar_slot.get_visible()
+
+    def test_restore_order_keeps_added_panels(self):
+        added = self.mod.add_panel(self.window, "Lyrics")
+        assert self.mod.move(self.window, added, 0)
+        self.mod.restore_order(self.window)
+        assert self._titles()[-1] == "LyricsPanel"
+        assert len(self._entries()) == 6
+        assert not self.mod.has_moved(self.window)
+
+    def test_added_panels_are_restored(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        lyrics = self.mod.add_panel(self.window, "Lyrics")
+        lyrics.slot.set_size_spec("90px")
+        self.mod.set_title(lyrics, "Words")
+        self.mod.move(self.window, lyrics, 1)
+        self.mod.set_shown(self.mod.add_panel(self.window, "Scope"), False)
+        self.mod.save_layout()
+
+        self.window.destroy()
+        self.mod.init_layout(path)
+        self.window = app.window = QuodLibetWindow(
+            self.library, self.player, headless=True
+        )
+
+        entries = self._entries()
+        assert len(entries) == 7
+        assert entries[1].display_title == "Words"
+        assert entries[1].slot.get_size_spec() == "90px"
+        assert entries[-1].display_title == "Scope"
+        assert not entries[-1].container.get_visible()
+        self.mod.restore_order(self.window)
+        assert [e.display_title for e in self._entries()][-2:] == ["Words", "Scope"]
+
+    def test_a_broken_panel_does_not_stop_the_window(self):
+        with open(self._source("brokenpanel.py"), "w", encoding="utf-8") as handle:
+            handle.write("this is not python")
+        self.mod.layout_config.set("window", "added_panels", "broken,missing")
+        self.mod.apply_layout(self.window)
+        assert len(self._entries()) == 5
+        names = self.mod.layout_config.getstringlist("window", "added_panels")
+        assert names == ["broken", "missing"]
+
+    def test_rename_any_panel(self):
+        editor = PanelLayoutEditor(self.window)
+        for new, shown in [("  Now playing ", "Now playing"), ("", "Playback")]:
+            with mock.patch.object(editor, "_ask", return_value=new):
+                self._cell(editor._table, 1, 4).clicked()
+            assert self._row_titles(editor._table)[1] == shown
+        assert not self.mod.layout_config.has_option("playback", "title")
+        with mock.patch.object(editor, "_ask", return_value=None):
+            self._cell(editor._table, 1, 4).clicked()
+        assert self._row_titles(editor._table)[1] == "Playback"
+        # the panel itself is what it was
+        assert self._titles()[0] == "PlaybackPanel"
+        editor.destroy()
+
     def test_hidden_panels_are_greyed_out(self):
         self.mod.set_shown(self._entry("PlaybackPanel"), False)
         editor = PanelLayoutEditor(self.window)
@@ -867,10 +1286,10 @@ class TPanelLayout(TestCase):
         def bright(row):
             return [
                 self._cell(editor._table, row, column).get_opacity() > 0.9
-                for column in range(6)
+                for column in range(7)
             ]
 
-        greyed = [True, False, True, False, False, False]
+        greyed = [True, False, True, False, True, False, False]
         assert bright(1) == greyed
         assert all(bright(3))
 

@@ -10,7 +10,7 @@
 
 from gi.repository import Gtk
 
-from quodlibet.qltk.layouteditor import layout_config
+from quodlibet.qltk.layouteditor import layout_config, unmark_removed
 from quodlibet.qltk.queue import QueueExpander
 from quodlibet.qltk.resizehold import WidthHold
 
@@ -43,3 +43,6 @@ class QueuePanel(QueueExpander):
 
     def _on_visible_changed(self, panel, param):
         layout_config.set("queue", "visible", str(self.get_visible()))
+        # The queue button can bring back a queue removed in the Layout window
+        if self.get_visible():
+            unmark_removed("queue")

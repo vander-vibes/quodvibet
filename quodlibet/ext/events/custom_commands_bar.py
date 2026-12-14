@@ -5,7 +5,7 @@
 # the Free Software Foundation; either version 2 of the License, or
 # (at your option) any later version.
 
-"""Shows the commands of the Custom Commands plugin as sidebar buttons.
+"""Shows the commands of the Custom Commands plugin as panel buttons.
 
 The buttons run their command on the song that is playing.
 
@@ -604,7 +604,7 @@ def _bold(text):
 
 
 class CommandsBar(Gtk.ScrolledWindow):
-    """The sidebar contents: buttons, dividers, and expanders for folders"""
+    """The panel contents: buttons, dividers, and expanders for folders"""
 
     def __init__(self, run_callback):
         super().__init__()
@@ -926,7 +926,7 @@ class CustomCommandsBar(EventPlugin, UserInterfacePlugin, PluginConfigMixin):
     PLUGIN_ID = "CustomCommandsBar"
     PLUGIN_NAME = _("Custom Commands Bar")
     PLUGIN_DESC = _(
-        "Shows your Custom Commands as buttons in a sidebar, with optional "
+        "Shows your Custom Commands as buttons in a panel, with optional "
         "button text, folders, dividers and sizing. The buttons act on the "
         "song that is playing. The commands are edited in the Custom "
         "Commands plugin."
@@ -941,7 +941,7 @@ class CustomCommandsBar(EventPlugin, UserInterfacePlugin, PluginConfigMixin):
     _player = None
     _player_sigs = ()
 
-    def create_sidebar(self):
+    def create_panel(self):
         self._commands = {}
         self._bar = CommandsBar(self._run_command)
         self._player = app.player

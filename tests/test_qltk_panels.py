@@ -1162,18 +1162,19 @@ class TPanelStackResizing(TestCase):
             assert edges == expected, context
 
 
-class FakeSidebarPlugin:
+class FakePlugin:
     """What `UserInterfacePluginHandler` is given, with what it uses of it"""
 
     def __init__(self, widget):
         self.widget = widget
+        self.id = "Fake Plugin"
         self.name = "Fake"
         self.cls = type(self)
 
     def get_instance(self):
         return self
 
-    def create_sidebar(self):
+    def create_panel(self):
         return self.widget
 
 
@@ -1242,23 +1243,26 @@ class TSidebarPanelInWindow(TestCase):
         assert not window.sidebar_panel.get_visible()
 
     def test_plugin_handler(self):
-        """How a `UserInterfacePlugin` ends up in the window"""
+        """A `UserInterfacePlugin` gets a panel of its own"""
         handler = UserInterfacePluginHandler()
-        plugin = FakeSidebarPlugin(Gtk.Label(label="from a plugin"))
+        plugin = FakePlugin(Gtk.Label(label="from a plugin"))
+        before = app.window.get_child().get_children()
         handler.plugin_enable(plugin)
-        assert not app.window.sidebar_empty
-        assert app.window.sidebar_panel.get_visible()
+        added = app.window.get_child().get_children()[len(before) :]
+        assert len(added) == 1
+        assert isinstance(added[0].panel, panels.PluginPanel)
+        assert added[0].panel.layout_name == "plugin-fakeplugin"
         assert plugin.widget.get_visible()
+        assert app.window.sidebar_empty
         handler.plugin_disable(plugin)
-        assert app.window.sidebar_empty
-        assert not app.window.sidebar_panel.get_visible()
+        assert app.window.get_child().get_children() == before
 
-    def test_plugin_without_a_sidebar(self):
+    def test_plugin_without_a_panel(self):
         handler = UserInterfacePluginHandler()
-        plugin = FakeSidebarPlugin(None)
+        plugin = FakePlugin(None)
+        before = app.window.get_child().get_children()
         handler.plugin_enable(plugin)
-        assert app.window.sidebar_empty
-        assert not app.window.sidebar_panel.get_visible()
+        assert app.window.get_child().get_children() == before
         handler.plugin_disable(plugin)
 
     def test_spans_the_window_above_the_content(self):

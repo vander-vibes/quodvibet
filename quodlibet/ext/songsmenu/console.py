@@ -56,9 +56,9 @@ class PyConsole(SongsMenuPlugin):
 
 class PyConsoleSidebar(EventPlugin, UserInterfacePlugin):
     PLUGIN_ID = "Python Console Sidebar"
-    PLUGIN_NAME = _("Python Console Sidebar")
+    PLUGIN_NAME = _("Python Console Panel")
     PLUGIN_DESC = _(
-        "Interactive Python console sidebar, "
+        "Interactive Python console panel, "
         "that follows the selected songs in the main window."
     )
     PLUGIN_ICON = Icons.UTILITIES_TERMINAL
@@ -69,10 +69,10 @@ class PyConsoleSidebar(EventPlugin, UserInterfacePlugin):
     def plugin_on_songs_selected(self, songs):
         self.console.namespace = namespace_for(songs)
 
-    def create_sidebar(self):
+    def create_panel(self):
         align = Align(self.console)
-        self.sidebar = align
-        self.sidebar.show_all()
+        self.panel = align
+        self.panel.show_all()
         return align
 
 

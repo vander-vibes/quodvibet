@@ -15,7 +15,7 @@ from gi.repository import Gtk
 
 class UserInterfacePlugin:
     """Plugins that provide a (Gtk+ Widget)
-    to display as a side bar (currently) in the main Quod Libet Window.
+    to display as a panel of its own in the main Quod Libet Window.
 
     These can be combined well with an EventPlugin to listen for
     current song or selection changes.
@@ -25,32 +25,31 @@ class UserInterfacePlugin:
 
     PLUGIN_INSTANCE = True
 
-    def create_sidebar(self):
-        """If defined, returns a Gtk.Box to populate the sidebar"""
+    def create_panel(self):
+        """If defined, returns a Gtk.Widget with the content of the panel"""
 
 
 class UserInterfacePluginHandler(PluginHandler):
     def __init__(self):
         self.__plugins = {}
-        self.__sidebars = {}
+        self.__panels = {}
 
     def plugin_handle(self, plugin):
         return issubclass(plugin.cls, UserInterfacePlugin)
 
     def plugin_enable(self, plugin):
         self.__plugins[plugin.cls] = pl_obj = plugin.get_instance()
-        sidebar = pl_obj.create_sidebar()
-        app.window.hide_sidebar()
-        if sidebar:
-            print_d(f"Enabling sidebar for {plugin.cls}")
-            self.__sidebars[plugin] = app.window.add_sidebar(sidebar, name=plugin.name)
-            sidebar.show_all()
+        content = pl_obj.create_panel()
+        if content:
+            print_d(f"Enabling panel for {plugin.cls}")
+            content.show_all()
+            app.window.add_plugin_panel(plugin.id, plugin.name, content)
+            self.__panels[plugin] = content
 
     def plugin_disable(self, plugin):
-        widget = self.__sidebars.get(plugin)
-        if widget:
-            print_d(f"Removing sidebar {widget}")
-            app.window.remove_sidebar(widget)
+        if self.__panels.pop(plugin, None):
+            print_d(f"Removing panel of {plugin.cls}")
+            app.window.remove_plugin_panel(plugin.id)
         self.__plugins.pop(plugin.cls)
 
 

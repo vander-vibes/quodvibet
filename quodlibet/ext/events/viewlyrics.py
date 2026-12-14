@@ -27,7 +27,7 @@ class ViewLyrics(EventPlugin, UserInterfacePlugin):
 
     PLUGIN_ID = "View Lyrics"
     PLUGIN_NAME = _("View Lyrics")
-    PLUGIN_DESC = _("Automatically displays tag or file-based lyrics in a sidebar.")
+    PLUGIN_DESC = _("Automatically displays tag or file-based lyrics in a panel.")
     PLUGIN_ICON = Icons.FORMAT_JUSTIFY_FILL
 
     def enabled(self):
@@ -69,7 +69,7 @@ class ViewLyrics(EventPlugin, UserInterfacePlugin):
             cur = SongWrapper(cur)
         self.plugin_on_song_started(cur)
 
-    def create_sidebar(self):
+    def create_panel(self):
         vbox = Gtk.VBox(margin=0)
         vbox.pack_start(self.overlay, True, True, 0)
         vbox.show_all()

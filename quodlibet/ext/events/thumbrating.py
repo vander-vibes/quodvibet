@@ -102,7 +102,7 @@ class ThumbRating(EventPlugin, UserInterfacePlugin):
     def enabled(self):
         self.rating_box = RatingBox()
 
-    def create_sidebar(self):
+    def create_panel(self):
         vbox = Gtk.VBox()
         vbox.pack_start(self.rating_box, False, False, 0)
         vbox.show_all()

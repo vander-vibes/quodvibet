@@ -36,9 +36,10 @@ from quodlibet.qltk.shortcuts import show_shortcuts
 from quodlibet.qltk.information import Information
 from quodlibet.qltk.layouteditor import (
     LayoutWindow,
+    add_plugin_panel,
     apply_layout,
-    layout_config,
-    panel_name,
+    create_slot,
+    remove_plugin_panel,
 )
 from quodlibet.qltk.legacy import LegacyMainWindowMixin
 from quodlibet.qltk.msg import ErrorMessage, WarningMessage
@@ -76,7 +77,6 @@ from quodlibet.qltk.panelslot import (
     FIXED,
     LOCKED,
     PROPORTIONAL,
-    PanelSlot,
     PanelStack,
 )
 
@@ -472,7 +472,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         self.playback_panel = PlaybackPanel(self, player, library)
         self.playback_panel.show_all()
-        self.playback_slot = self._create_slot(
+        self.playback_slot = create_slot(
             self.playback_panel,
             default_mode=FIXED,
         )
@@ -485,7 +485,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         # Each panel has its own slot in the window, over the full width. The
         # slots are plain containers, so the panels can be moved and resized
         # independently (see the Layout window).
-        self.sidebar_slot = self._create_slot(
+        self.sidebar_slot = create_slot(
             self.sidebar_panel,
             grip_edge=Gtk.PositionType.BOTTOM,
             default_mode=FIXED,
@@ -495,14 +495,14 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         # By default, the browser absorbs the space left by the fixed-size
         # panels. Other panels can also be made Proportional in the Layout window.
-        self.browser_slot = self._create_slot(
+        self.browser_slot = create_slot(
             self.browser_panel,
             default_mode=PROPORTIONAL,
         )
         main_box.pack_start(self.browser_slot, False, True, 0)
         main_box.register_panel(self.browser_slot)
 
-        self.queue_slot = self._create_slot(
+        self.queue_slot = create_slot(
             self.queue_panel,
             grip_edge=Gtk.PositionType.TOP,
             takes_share=self.queue_panel.get_expanded,
@@ -518,7 +518,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         self.order = play_order
         self.status_bar = self.utility_panel.status_bar
 
-        self.utility_slot = self._create_slot(
+        self.utility_slot = create_slot(
             self.utility_panel,
             default_mode=LOCKED,
         )
@@ -597,21 +597,15 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
 
         self.enable_window_tracking("quodlibet")
 
-    @staticmethod
-    def _create_slot(panel, **kwargs):
-        """A `PanelSlot` which keeps its settings in the layout file"""
-        return PanelSlot(
-            panel,
-            panel_name(panel),
-            store=layout_config,
-            mode_option="mode",
-            size_option="size",
-            weight_option="weight",
-            **kwargs,
-        )
-
     def hide_sidebar(self):
         self.sidebar_panel.hide()
+
+    def add_plugin_panel(self, plugin_id, title, content):
+        """Add the panel of a plugin (see `UserInterfacePlugin`)"""
+        add_plugin_panel(self, plugin_id, title, content)
+
+    def remove_plugin_panel(self, plugin_id):
+        remove_plugin_panel(self, plugin_id)
 
     def add_sidebar(self, box, name):
         return self.sidebar_panel.add_sidebar(box, name)

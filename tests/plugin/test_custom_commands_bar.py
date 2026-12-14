@@ -175,7 +175,7 @@ class TCustomCommandsBar(PluginTestCase):
     def test_sidebar_buttons_follow_playback(self):
         plugin = self.plugin_cls()
         with mock.patch.object(self.mod, "load_settings", return_value={}):
-            bar = plugin.create_sidebar()
+            bar = plugin.create_panel()
         try:
             assert bar.buttons
             assert not any(b.get_sensitive() for b in bar.buttons)
@@ -196,7 +196,7 @@ class TCustomCommandsBar(PluginTestCase):
     def test_refresh_current_rebuilds_enabled_bar(self):
         plugin = self.plugin_cls()
         with mock.patch.object(self.mod, "load_settings", return_value={}):
-            bar = plugin.create_sidebar()
+            bar = plugin.create_panel()
         try:
             count = len(bar.buttons)
             hidden = {"Compress files": {"show": False}}
@@ -898,7 +898,7 @@ class TBarAndPreferences(PluginTestCase):
 
     def test_enabled_bar_follows_option_changes(self):
         plugin = self.plugin_cls()
-        bar = plugin.create_sidebar()
+        bar = plugin.create_panel()
         try:
             self.plugin_cls.config_set("align", "right")
             self.plugin_cls.refresh_current()

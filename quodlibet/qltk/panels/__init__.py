@@ -23,6 +23,7 @@ Layout window treats every class defined in here as a panel.
 
 from quodlibet.qltk.panels.browserpanel import BrowserPanel
 from quodlibet.qltk.panels.playbackpanel import PlaybackPanel
+from quodlibet.qltk.panels.pluginpanel import PluginPanel
 from quodlibet.qltk.panels.queuepanel import QueuePanel
 from quodlibet.qltk.panels.sidebarpanel import SidebarPanel
 from quodlibet.qltk.panels.utilitypanel import UtilityPanel
@@ -30,6 +31,7 @@ from quodlibet.qltk.panels.utilitypanel import UtilityPanel
 __all__ = [
     "BrowserPanel",
     "PlaybackPanel",
+    "PluginPanel",
     "QueuePanel",
     "SidebarPanel",
     "UtilityPanel",
