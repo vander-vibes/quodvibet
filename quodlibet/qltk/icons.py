@@ -72,6 +72,7 @@ class Icons(str):
     FOLDER_DOWNLOAD = "folder-download"
     FORMAT_JUSTIFY_FILL = "format-justify-fill"
     GO_JUMP = "go-jump"  # "_Jump to"
+    GO_PREVIOUS = "go-previous"  # "_Back"
     HELP_ABOUT = "help-about"  # "_About"
     HELP_BROWSER = "help-browser"  # "_Help"
     IMAGE_X_GENERIC = "image-x-generic"

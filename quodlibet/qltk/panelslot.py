@@ -271,6 +271,20 @@ class PanelSlot(Gtk.Bin):
                 parent._on_child_changed(self, None)
         return size
 
+    def clear_size_spec(self):
+        """Forget the size, to go back to the natural height of the panel"""
+        if self._size_option is not None and self._store.has_option(
+            self._section, self._size_option
+        ):
+            self._store.remove_option(self._section, self._size_option)
+        if self._size_spec is None:
+            return
+        self._size_spec = None
+        self.queue_resize()
+        parent = self.get_parent()
+        if isinstance(parent, PanelStack):
+            parent._on_child_changed(self, None)
+
     def _reset_size_spec(self, spec):
         """Put back a size spec as it was, without saving it."""
         if spec != self._size_spec:

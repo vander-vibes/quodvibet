@@ -15,7 +15,7 @@ from gi.repository import Gdk, Gtk
 
 from quodlibet import app, config, player
 from quodlibet.plugins.gui import UserInterfacePlugin
-from quodlibet.qltk import layouteditor, panels
+from quodlibet.qltk import layouteditor, paneleditor, panels
 from quodlibet.qltk.layouteditor import LayoutWindow, PanelLayoutEditor
 from quodlibet.library import SongFileLibrary, SongLibrarian
 from quodlibet.qltk.notif import TaskController
@@ -723,6 +723,7 @@ class TPanelLayout(TestCase):
         _mode, value, buttons = self._sizing_controls(
             grid, self._row_of("SidebarPanel")
         )
+        sizing = self._cell(grid, self._row_of("SidebarPanel"), 5)
         assert [button.get_label() for button in buttons] == ["−", "+"]
         assert value.get_width_chars() >= len(value.get_text())
         value.set_text("12.5pt")
@@ -730,7 +731,7 @@ class TPanelLayout(TestCase):
         decrease, increase = buttons
         increase.clicked()
         assert value.get_text() == "13.5pt"
-        prefs._on_step_button_press(
+        sizing.on_step_button_press(
             increase, SimpleNamespace(state=Gdk.ModifierType.SHIFT_MASK)
         )
         increase.clicked()
@@ -748,6 +749,7 @@ class TPanelLayout(TestCase):
         prefs = PanelLayoutEditor(self.window)
         grid = prefs._table
         mode, value, buttons = self._sizing_controls(grid, self._row_of("BrowserPanel"))
+        sizing = self._cell(grid, self._row_of("BrowserPanel"), 5)
         assert mode.get_active_id() == "proportional"
         assert value.get_text() == "100%"
         assert [button.get_label() for button in buttons] == ["−", "+"]
@@ -762,14 +764,14 @@ class TPanelLayout(TestCase):
         increase.clicked()
         assert value.get_text() == "100%"
 
-        prefs._on_step_button_press(
+        sizing.on_step_button_press(
             decrease, SimpleNamespace(state=Gdk.ModifierType.SHIFT_MASK)
         )
         decrease.clicked()
         assert value.get_text() == "90%"
         value.set_text("0%")
         value.emit("activate")
-        prefs._on_step_button_press(
+        sizing.on_step_button_press(
             decrease, SimpleNamespace(state=Gdk.ModifierType.SHIFT_MASK)
         )
         decrease.clicked()
@@ -1265,19 +1267,106 @@ class TPanelLayout(TestCase):
         names = self.mod.layout_config.getstringlist("window", "added_panels")
         assert names == ["broken", "missing"]
 
-    def test_rename_any_panel(self):
-        editor = PanelLayoutEditor(self.window)
-        for new, shown in [("  Now playing ", "Now playing"), ("", "Playback")]:
-            with mock.patch.object(editor, "_ask", return_value=new):
-                self._cell(editor._table, 1, 4).clicked()
-            assert self._row_titles(editor._table)[1] == shown
-        assert not self.mod.layout_config.has_option("playback", "title")
-        with mock.patch.object(editor, "_ask", return_value=None):
-            self._cell(editor._table, 1, 4).clicked()
-        assert self._row_titles(editor._table)[1] == "Playback"
-        # the panel itself is what it was
-        assert self._titles()[0] == "PlaybackPanel"
-        editor.destroy()
+    # --- the Panel Editor
+
+    def _edit(self, row=1):
+        """The Layout window, switched to the Panel Editor of a row"""
+        window = LayoutWindow(self.window)
+        self.addCleanup(window.destroy)
+        self._cell(window.layout_editor._table, row, 4).clicked()
+        return window, window.panel_editor
+
+    def test_edit_button_switches_the_view(self):
+        window, editor = self._edit()
+        assert editor.name_entry.get_text() == "Playback"
+        assert not editor.save_button.get_sensitive()
+        assert not editor.revert_button.get_sensitive()
+        editor.back_button.clicked()
+        assert window.panel_editor is None
+
+    def test_rename_in_the_panel_editor(self):
+        window, editor = self._edit()
+        editor.name_entry.set_text("  Now playing ")
+        assert editor.is_dirty()
+        editor.save_button.clicked()
+        assert not editor.is_dirty()
+        editor.back_button.clicked()
+        assert self._row_titles(window.layout_editor._table)[1] == "Now playing"
+
+    def test_revert_restores_every_setting(self):
+        _window, editor = self._edit()
+        slot = self._entries()[0].slot
+        before = (slot.get_mode(), slot.get_size_spec(), slot.get_weight())
+        assert before[1] is None
+        editor.name_entry.set_text("Other")
+        editor.border_check.set_active(True)
+        mode, value, _buttons = editor.sizing.get_children()
+        value.set_text("90px")
+        value.emit("activate")
+        mode.set_active_id("locked")
+        editor.revert_button.clicked()
+        assert not editor.is_dirty()
+        assert (slot.get_mode(), slot.get_size_spec(), slot.get_weight()) == before
+        assert not self.mod.layout_config.has_option("playback", "size")
+        assert not self.mod.has_border(self._entries()[0])
+        assert editor.name_entry.get_text() == "Playback"
+
+    def test_back_asks_about_unsaved_changes(self):
+        prompt = paneleditor.UnsavedChangesPrompt
+        for response, stays, border in [
+            (Gtk.ResponseType.CANCEL, True, True),
+            (prompt.RESPONSE_DISCARD, False, False),
+            (prompt.RESPONSE_SAVE, False, True),
+        ]:
+            window, editor = self._edit()
+            editor.border_check.set_active(True)
+            with mock.patch.object(editor, "_ask_unsaved", return_value=response):
+                editor.back_button.clicked()
+            assert (window.panel_editor is not None) == stays
+            assert self.mod.has_border(self._entries()[0]) == border
+            window.destroy()
+
+    def test_closing_the_window_asks_about_unsaved_changes(self):
+        window, editor = self._edit()
+        editor.border_check.set_active(True)
+        cancel = Gtk.ResponseType.CANCEL
+        with mock.patch.object(editor, "_ask_unsaved", return_value=cancel):
+            window.close()
+            run_gtk_loop()
+        assert LayoutWindow.is_not_unique()
+
+    def test_quitting_drops_unsaved_changes(self):
+        _window, editor = self._edit()
+        editor.border_check.set_active(True)
+        self.window.destroy()
+        assert not self.mod.layout_config.getboolean("playback", "border")
+
+    def test_typed_value_can_be_saved_directly(self):
+        _window, editor = self._edit()
+        _mode, value, _buttons = editor.sizing.get_children()
+        value.set_text("90px")
+        assert editor.save_button.get_sensitive()
+        editor.save_button.clicked()
+        assert self._entries()[0].slot.get_size_spec() == "90px"
+        value.set_text("12vw")
+        assert not editor.save()
+        assert editor.is_dirty()
+        editor.revert()
+
+    def test_leaving_an_unchanged_value_does_not_set_it(self):
+        _window, editor = self._edit()
+        _mode, value, _buttons = editor.sizing.get_children()
+        value.emit("focus-out-event", Gdk.Event.new(Gdk.EventType.FOCUS_CHANGE))
+        assert self._entries()[0].slot.get_size_spec() is None
+        assert not editor.is_dirty()
+
+    def test_panel_editor_closes_if_its_panel_is_removed(self):
+        self.mod.add_plugin_panel(self.window, "fake", "Fake", Gtk.Label())
+        window, editor = self._edit(row=6)
+        editor.border_check.set_active(True)
+        self.mod.remove_plugin_panel(self.window, "fake")
+        assert window.panel_editor is None
+        assert not self.mod.layout_config.getboolean("plugin-fake", "border")
 
     def test_hidden_panels_are_greyed_out(self):
         self.mod.set_shown(self._entry("PlaybackPanel"), False)
