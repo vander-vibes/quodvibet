@@ -24,6 +24,35 @@ from quodlibet.qltk.panelslot import (
 )
 
 
+_CSS_INSTALLED = False
+
+
+def _ensure_css():
+    global _CSS_INSTALLED
+    if _CSS_INSTALLED:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(
+        b"""
+        entry.sizing-value { padding-right: 24px; padding-left: 2px; min-height: 0px; }
+        button.sizing-step {
+            min-height: 0px;
+            min-width: 0px;
+            padding: 0px 1px;
+            margin: 0px;
+            border-width: 0px;
+            box-shadow: none;
+        }
+        """
+    )
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+    _CSS_INSTALLED = True
+
+
 def _step_size_spec(value: str, amount: int, panel: Gtk.Widget) -> str:
     match = SIZE_SPEC_RE.fullmatch(value)
     if match is None:
@@ -73,32 +102,46 @@ class SizingControl(Gtk.Box):
         # What the entry was last set to, to tell it apart from typed text
         self._shown = ""
 
+        _ensure_css()
+
         self._mode = Gtk.ComboBoxText()
         for mode in SIZING_MODES:
             self._mode.append(mode, _(mode.capitalize()))
         self._mode_handler = self._mode.connect("changed", self._on_mode_changed)
         self.pack_start(self._mode, False, True, 0)
 
-        self._value = Gtk.Entry(width_chars=7)
+        self._value = Gtk.Entry(width_chars=7, max_width_chars=7)
+        self._value.set_alignment(1.0)
+        self._value.get_style_context().add_class("sizing-value")
         # Or it would take over drags of rows that pass over it
         self._value.drag_dest_unset()
         self._value.connect("activate", lambda *args: self.commit())
         self._value.connect("focus-out-event", self._on_value_focus_out)
         self._value.connect("changed", self._on_value_changed)
-        self.pack_start(self._value, False, True, 0)
 
-        steppers = Gtk.Box()
-        steppers.get_style_context().add_class("linked")
-        for label, tooltip, direction in [
-            ("−", _("Decrease value"), -1),
-            ("+", _("Increase value"), 1),
+        arrows = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.FILL,
+        )
+        for icon_name, tooltip, direction in [
+            ("pan-up-symbolic", _("Increase value"), 1),
+            ("pan-down-symbolic", _("Decrease value"), -1),
         ]:
-            button = Gtk.Button.new_with_label(label)
+            button = Gtk.Button.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_can_focus(False)
+            button.get_style_context().add_class("sizing-step")
             button.set_tooltip_text(f"{tooltip} ({_('Shift-click for 10')})")
             button.connect("button-press-event", self.on_step_button_press)
             button.connect("clicked", self._on_step_clicked, direction)
-            steppers.pack_start(button, False, True, 0)
-        self.pack_start(steppers, False, True, 0)
+            arrows.pack_start(button, True, True, 0)
+
+        overlay = Gtk.Overlay()
+        overlay.add(self._value)
+        overlay.add_overlay(arrows)
+        overlay.set_overlay_pass_through(arrows, False)
+        self.pack_start(overlay, False, True, 0)
 
         self.set_sensitive(self._slot is not None)
         self.update(force=True)
@@ -200,5 +243,4 @@ class SizingControl(Gtk.Box):
         return False
 
     def _on_value_changed(self, value_entry):
-        value_entry.set_width_chars(max(7, len(value_entry.get_text())))
         self.emit("value-edited")

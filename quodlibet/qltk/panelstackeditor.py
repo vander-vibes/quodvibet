@@ -32,7 +32,6 @@ from quodlibet.qltk.layouteditor import (
     add_stack,
     available_panels,
     find_entries,
-    has_border,
     has_moved,
     listed_entries,
     move,
@@ -42,7 +41,6 @@ from quodlibet.qltk.layouteditor import (
     remove_panel,
     remove_stack,
     restore_order,
-    set_border,
     set_shown,
     unmark_removed,
 )
@@ -51,7 +49,6 @@ from quodlibet.qltk.layouteditor import (
 
 DRAG_TARGET = "application/x-quodlibet-panel"
 """What a dragged row of the table carries: the name of its panel"""
-SIZING_COLUMN = 5
 HIDDEN_OPACITY = 0.4
 """How strongly the row of a hidden panel shows"""
 
@@ -143,7 +140,7 @@ class PanelStackView(Gtk.Frame):
         on_edit: Callable[[Entry], None] | None,
         on_changed: Callable[[], None],
     ):
-        super().__init__(valign=Gtk.Align.START)
+        super().__init__(valign=Gtk.Align.FILL)
         self._window = window
         self.stack = stack
         self._on_edit = on_edit
@@ -204,20 +201,16 @@ class PanelStackView(Gtk.Frame):
         return [row[0].slot for row in self._rows] != listed
 
     def update_status(self):
-        """Show the stack width, and panel mode, value, and visibility."""
+        """Show the stack width and panel visibility."""
         self.width.update()
         for row, details in zip(self._rows, self._row_details, strict=True):
-            entry, visible, visible_handler, sizing = row
-            # Only showing the state, which must not be saved as a choice
-            visible.handler_block(visible_handler)
-            visible.set_active(entry.container.get_visible())
-            visible.handler_unblock(visible_handler)
+            entry, visible_button = row
+            self._sync_visibility_button(visible_button, entry)
             # Only dimmed, not made insensitive: GTK 3 reports a wrong drop
             # position while a row is dragged over an insensitive widget
             opacity = 1.0 if entry.container.get_visible() else HIDDEN_OPACITY
             for widget in details:
                 widget.set_opacity(opacity)
-            sizing.update()
 
     def refresh(self):
         """Rebuild the table from the current state of the window"""
@@ -241,9 +234,7 @@ class PanelStackView(Gtk.Frame):
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         grid.connect_after("draw", self._on_draw_drop_line)
 
-        # The column of checkboxes, between "#" and "Panel", has no header
-        headers = {0: _("Move"), 1: _("#"), 3: _("Panel")}
-        headers |= {SIZING_COLUMN: _("Sizing"), 6: _("Border")}
+        headers = {0: _("Move"), 1: _("Panel")}
         for column, text in headers.items():
             header = Gtk.Label(xalign=0)
             header.set_markup(f"<b>{util.escape(text)}</b>")
@@ -251,17 +242,17 @@ class PanelStackView(Gtk.Frame):
 
         add = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
         add.set_tooltip_text(_("Add a panel"))
+        add.set_hexpand(True)
+        add.set_halign(Gtk.Align.FILL)
         add.connect("clicked", self._on_add_clicked)
-        grid.attach(add, 0, len(entries) + 1, 1, 1)
+        grid.attach(add, 0, len(entries) + 1, 6, 1)
 
         for row, entry in enumerate(entries, start=1):
             grid.attach(_DragHandle(entry), 0, row, 1, 1)
 
-            number = Gtk.Label(label=str(row), xalign=1)
             title = Gtk.Label(xalign=0, hexpand=True)
             title.set_tooltip_text(entry.tooltip)
-            grid.attach(number, 1, row, 1, 1)
-            grid.attach(title, 3, row, 1, 1)
+            grid.attach(title, 1, row, 1, 1)
             title.set_text(entry.display_title)
 
             edit = Gtk.Button.new_from_icon_name(
@@ -271,32 +262,25 @@ class PanelStackView(Gtk.Frame):
             edit.set_tooltip_text(_("Edit"))
             edit.set_sensitive(self._on_edit is not None)
             edit.connect("clicked", self._on_edit_clicked, entry)
-            grid.attach(edit, 4, row, 1, 1)
+            grid.attach(edit, 2, row, 1, 1)
 
-            visible = Gtk.CheckButton(active=entry.container.get_visible())
-            visible.set_tooltip_text(_("Visible"))
-            visible_handler = visible.connect(
-                "toggled", self._on_visible_toggled, entry
-            )
-            grid.attach(visible, 2, row, 1, 1)
-
-            sizing = SizingControl(entry.slot, entry.widget)
-            grid.attach(sizing, SIZING_COLUMN, row, 1, 1)
-
-            border = Gtk.CheckButton(active=has_border(entry))
-            border.connect("toggled", self._on_border_toggled, entry)
-            grid.attach(border, 6, row, 1, 1)
+            visible = Gtk.Button()
+            visible.set_relief(Gtk.ReliefStyle.NONE)
+            visible.connect("clicked", self._on_visibility_clicked, entry)
+            self._sync_visibility_button(visible, entry)
+            grid.attach(visible, 3, row, 1, 1)
 
             remove = Gtk.Button.new_from_icon_name(
                 "list-remove-symbolic", Gtk.IconSize.BUTTON
             )
+            remove.set_relief(Gtk.ReliefStyle.NONE)
             remove.set_tooltip_text(_("Remove this panel"))
             remove.connect("clicked", self._on_remove_clicked, entry)
-            grid.attach(remove, 7, row, 1, 1)
+            grid.attach(remove, 4, row, 1, 1)
 
             # What is greyed out while the panel is hidden
-            self._row_details.append((number, title, sizing, border))
-            self._rows.append((entry, visible, visible_handler, sizing))
+            self._row_details.append((title,))
+            self._rows.append((entry, visible))
 
         return grid
 
@@ -319,8 +303,8 @@ class PanelStackView(Gtk.Frame):
         """The top and bottom of each panel row, relative to `grid`."""
         bounds = []
         for row in range(1, len(self._rows) + 1):
-            # The sizing controls are the tallest cell of a row
-            cell = grid.get_child_at(SIZING_COLUMN, row)
+            # The title cell defines the row height
+            cell = grid.get_child_at(1, row)
             _x, top = cell.translate_coordinates(grid, 0, 0)
             bounds.append((top, top + cell.get_allocated_height()))
         return bounds
@@ -537,12 +521,20 @@ class PanelStackView(Gtk.Frame):
         remove_stack(self._window, self.stack)
         self._on_changed()
 
-    def _on_visible_toggled(self, button, entry):
-        set_shown(entry, button.get_active())
-        self.update_status()
+    def _sync_visibility_button(self, button: Gtk.Button, entry: Entry):
+        visible = entry.container.get_visible()
+        icon = "view-reveal-symbolic" if visible else "view-conceal-symbolic"
+        image = button.get_image()
+        if isinstance(image, Gtk.Image):
+            image.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        else:
+            button.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+            button.get_image().show()
+        button.set_tooltip_text(_("Hide this panel") if visible else _("Show this panel"))
 
-    def _on_border_toggled(self, button, entry):
-        set_border(entry, button.get_active())
+    def _on_visibility_clicked(self, button, entry):
+        set_shown(entry, not entry.container.get_visible())
+        self.update_status()
 
 
 class PanelStackEditor(Gtk.Box):
@@ -581,7 +573,7 @@ class PanelStackEditor(Gtk.Box):
             Gtk.PositionType.RIGHT, _("Add a panel stack on the right")
         )
         row.pack_start(self.add_right, False, True, 0)
-        self.pack_start(row, False, True, 0)
+        self.pack_start(row, True, True, 0)
 
         buttons = Gtk.Box(spacing=6, halign=Gtk.Align.START)
         reload_button = Gtk.Button.new_from_icon_name(
@@ -607,7 +599,7 @@ class PanelStackEditor(Gtk.Box):
     def _new_add_button(self, side: Gtk.PositionType, tooltip: str) -> Gtk.Button:
         button = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
         button.set_tooltip_text(tooltip)
-        button.set_valign(Gtk.Align.START)
+        button.set_valign(Gtk.Align.FILL)
         button.connect("clicked", self._on_add_stack_clicked, side)
         return button
 
