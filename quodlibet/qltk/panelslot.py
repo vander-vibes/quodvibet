@@ -75,6 +75,29 @@ def parse_size_spec(value, widget=None):
     return pixels
 
 
+NO_LIMIT = 32767
+"""The largest size X11 and Wayland can take; used to remove a limit"""
+
+_window_limits: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+"""The maximum size asked for each window, shared by all that fit it"""
+
+
+def limit_window_size(window, **limits):
+    """Ask the window manager not to make `window` wider than `width`, or
+    higher than `height`. `None` removes a limit; one not given stays."""
+    old = _window_limits.get(window, {})
+    new = dict(old)
+    for name, value in limits.items():
+        new[name] = NO_LIMIT if value is None else max(1, int(value))
+    if new == old:
+        return
+    geometry = Gdk.Geometry()
+    geometry.max_width = new.get("width", NO_LIMIT)
+    geometry.max_height = new.get("height", NO_LIMIT)
+    window.set_geometry_hints(None, geometry, Gdk.WindowHints.MAX_SIZE)
+    _window_limits[window] = new
+
+
 class _Grip(Gtk.EventBox):
     """The thin handle that resizes the panel when dragged"""
 
@@ -335,15 +358,7 @@ class PanelSlot(Gtk.Bin):
 
     def _compact_height(self):
         if isinstance(self._panel, Gtk.Expander) and not self._panel.get_expanded():
-            return self._expander_header_height()
-        return None
-
-    def _expander_header_height(self):
-        if isinstance(self._panel, Gtk.Expander):
-            label = self._panel.get_label_widget()
-            if label is not None:
-                _label_minimum, label_natural = label.get_preferred_height()
-                return label_natural
+            return self._minimum_height()
         return None
 
     def get_grip_edges(self):
@@ -358,9 +373,9 @@ class PanelSlot(Gtk.Bin):
                 grip.set_visible(available)
 
     def _minimum_height(self):
-        header_height = self._expander_header_height()
-        if header_height is not None:
-            return header_height
+        """The least the panel can be given without drawing outside its slot
+
+        That depends on its state: a collapsed expander needs less."""
         minimum, _natural = self._box.get_preferred_height()
         return minimum
 
@@ -440,7 +455,8 @@ class PanelSlot(Gtk.Bin):
             return False
 
         self._dragging = True
-        self._drag_height = self.get_allocated_height()
+        # A panel just pulled open is still allocated less than it needs
+        self._drag_height = max(self.get_allocated_height(), self._minimum_height())
         self._drag_y = event.y_root
         self._drag_edge = edge
         return True
@@ -504,8 +520,11 @@ class PanelStack(Gtk.Box):
         "layout-changed": (GObject.SignalFlags.RUN_LAST, None, ()),
     }
 
-    def __init__(self):
+    MAIN_ID = "main"
+
+    def __init__(self, stack_id: str = MAIN_ID):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.stack_id = stack_id
         self._registered = weakref.WeakSet()
         self._last_heights = {}
         self._last_available = 0
@@ -514,7 +533,6 @@ class PanelStack(Gtk.Box):
         self._applied_key = None
         self._grip_source = 0
         self._fit_source = 0
-        self._window_limit = None
         self._toplevel = None
         self._toplevel_handler = 0
         self.connect("destroy", self._on_destroy)
@@ -541,11 +559,36 @@ class PanelStack(Gtk.Box):
         self._registered.discard(widget)
         widget.disconnect_by_func(self._on_child_changed)
         widget.disconnect_by_func(self._on_child_changed)
+        if isinstance(widget, PanelSlot) and widget.panel.find_property("expanded"):
+            # The panel may live on, in another stack
+            widget.panel.disconnect_by_func(self._on_panel_changed)
         self.remove(widget)
         self._resize_state = None
         self._update_grips()
         self._schedule_fit()
         self.queue_resize()
+
+    # --- the stacks beside this one
+
+    def _row_stacks(self):
+        """All stacks which share the height of the window, this one included"""
+        # A `PanelStackRow`, which is built on this module
+        get_stacks = getattr(self.get_parent(), "get_stacks", None)
+        return get_stacks() if get_stacks else [self]
+
+    def _row_is_proportional(self):
+        return any(stack.proportional_slots() for stack in self._row_stacks())
+
+    def _row_required_height(self, own=None):
+        """The height the tallest of the stacks needs"""
+        if own is None:
+            own = self._required_height(self._visible_children())
+        others = (
+            stack._required_height(stack._visible_children())
+            for stack in self._row_stacks()
+            if stack is not self
+        )
+        return max(own, *others, 0)
 
     # --- sizing modes
 
@@ -663,8 +706,7 @@ class PanelStack(Gtk.Box):
     # and the window can no longer be made taller than its content. There is
     # no tracking of the pointer, nor of what the user is doing to the window.
 
-    NO_LIMIT = 32767
-    """The largest size X11 and Wayland can take; used to remove the limit"""
+    NO_LIMIT = NO_LIMIT
 
     def _watch_toplevel(self, toplevel):
         """Follow the window state of `toplevel` (maximized, tiled...)."""
@@ -673,7 +715,6 @@ class PanelStack(Gtk.Box):
         if self._toplevel is not None and self._toplevel_handler:
             self._toplevel.disconnect(self._toplevel_handler)
         self._toplevel = toplevel
-        self._window_limit = None
         self._toplevel_handler = (
             toplevel.connect("window-state-event", self._on_window_state)
             if toplevel is not None
@@ -708,27 +749,25 @@ class PanelStack(Gtk.Box):
             return False
         return not gdk_window.get_state() & self._FIT_STATES
 
+    @property
+    def _window_limit(self):
+        if self._toplevel is None:
+            return None
+        return _window_limits.get(self._toplevel, {}).get("height")
+
     def _set_window_max_height(self, window, height):
         """Ask the window manager not to make `window` higher than `height`.
 
         `None` removes the limit."""
-        limit = self.NO_LIMIT if height is None else max(1, int(height))
-        if limit == self._window_limit:
-            return
-        geometry = Gdk.Geometry()
-        geometry.max_width = self.NO_LIMIT
-        geometry.max_height = limit
-        window.set_geometry_hints(None, geometry, Gdk.WindowHints.MAX_SIZE)
-        self._window_limit = limit
+        limit_window_size(window, height=height)
 
     def _maybe_fit_window(self):
         toplevel = self.get_toplevel()
         if not isinstance(toplevel, Gtk.Window) or not toplevel.get_realized():
             return
-        children = self._visible_children()
         if (
-            not children
-            or self.proportional_slots()
+            not any(stack._visible_children() for stack in self._row_stacks())
+            or self._row_is_proportional()
             or not self._window_can_fit(toplevel)
         ):
             self._set_window_max_height(toplevel, None)
@@ -740,7 +779,7 @@ class PanelStack(Gtk.Box):
         if stack_alloc <= 0:
             return
         window_height = max(1, toplevel.get_allocated_height())
-        target = max(1, window_height + self._required_height(children) - stack_alloc)
+        target = max(1, window_height + self._row_required_height() - stack_alloc)
         self._set_window_max_height(toplevel, target)
         if abs(target - window_height) >= 2:
             toplevel.resize(max(1, toplevel.get_allocated_width()), target)
@@ -901,12 +940,15 @@ class PanelStack(Gtk.Box):
 
         extra = max(0, available - sum(heights.values()))
         top_offset = 0
-        if not self.proportional_slots():
+        if not self._row_is_proportional():
             # No proportional panel to absorb spare height: the window is fit
             # to the content when possible (see `_maybe_fit_window()`),
             # otherwise the stack is centered in the remaining space.
             if window is not None and self._window_can_fit(window):
-                if self._resize_state is None and sum(bases.values()) != available:
+                if (
+                    self._resize_state is None
+                    and self._row_required_height() != allocation.height
+                ):
                     self._schedule_fit()
             else:
                 top_offset = extra // 2
@@ -946,6 +988,12 @@ class PanelStack(Gtk.Box):
             or edge not in self.grip_edges(slot)
         ):
             return False
+        minimum = slot._minimum_height()
+        if heights[slot] < minimum:
+            # It was just pulled open, and hasn't been given its room yet
+            heights, _bases, _minimums = self._layout_heights(
+                self._visible_children(), self._last_available, {slot: minimum}
+            )
         proportional = self.proportional_slots()
         blank = max(0, self._last_available - sum(heights.values()))
         room = blank + sum(
@@ -955,7 +1003,9 @@ class PanelStack(Gtk.Box):
         toplevel = self.get_toplevel()
         window = toplevel if isinstance(toplevel, Gtk.Window) else None
         fit_window = (
-            not proportional and window is not None and self._window_can_fit(window)
+            not self._row_is_proportional()
+            and window is not None
+            and self._window_can_fit(window)
         )
         if fit_window:
             # No proportional panels to absorb/give space: allow the dragged fixed
@@ -971,7 +1021,7 @@ class PanelStack(Gtk.Box):
             "size_overrides": {slot: heights[slot]},
             "start": heights[slot],
             "spec": slot.get_size_spec(),
-            "minimum": slot._minimum_height(),
+            "minimum": minimum,
             "room": room,
             "fit_window": fit_window,
             "window": window,
@@ -1006,7 +1056,9 @@ class PanelStack(Gtk.Box):
             # requested fixed-panel size instead of clamping to current space.
             children = self._visible_children()
             bases, _minimums = self._base_heights(children, state["size_overrides"])
-            required = self._required_height_from_bases(children, bases)
+            required = self._row_required_height(
+                self._required_height_from_bases(children, bases)
+            )
             window = state.get("window")
             if window is not None and self._window_can_fit(window):
                 window_height = max(1, window.get_allocated_height())

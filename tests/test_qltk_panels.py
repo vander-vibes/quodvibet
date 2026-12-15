@@ -283,14 +283,15 @@ class TQueueSlot(TestCase):
         # Pulled out from its collapsed height, not jumped to the saved size
         assert slot.get_size_px() < 100
 
-    def test_dragging_an_expanded_queue_can_shrink_to_its_title(self):
-        slot, _queue, stack = self._make(expanded=True)
+    def test_dragging_an_expanded_queue_stops_at_its_minimum(self):
+        slot, _queue, _stack = self._make(expanded=True)
         press = SimpleNamespace(button=1, y_root=0)
         motion = SimpleNamespace(y_root=200)
         assert slot._on_press(slot._grip, press)
         assert slot._on_motion(slot._grip, motion)
         pump()
-        assert slot.get_allocation().height < stack.get_allocation().height * 0.15
+        minimum, _natural = slot._box.get_preferred_height()
+        assert slot.get_allocation().height == minimum
 
     def test_only_the_preferred_grip_is_shown(self):
         slot, _queue, _stack = self._make(expanded=True)
@@ -556,8 +557,8 @@ class TQueuePanelInWindow(TestCase):
         window = app.window
         assert isinstance(window.playback_panel, PlaybackPanel)
         assert isinstance(window.utility_panel, UtilityPanel)
-        assert window.playback_slot.get_parent() is window.get_child()
-        assert window.utility_slot.get_parent() is window.get_child()
+        assert window.playback_slot.get_parent() is window.main_stack
+        assert window.utility_slot.get_parent() is window.main_stack
         assert window.playback_panel.get_parent().get_parent() is window.playback_slot
         assert window.utility_panel.get_parent().get_parent() is window.utility_slot
         assert window.status_bar.get_parent().get_parent() is window.utility_panel
@@ -566,7 +567,7 @@ class TQueuePanelInWindow(TestCase):
         window = app.window
         strip = Gtk.Label(label="header")
         window.add_header_widget(strip)
-        children = window.get_child().get_children()
+        children = window.main_stack.get_children()
         assert children.index(strip) == children.index(window.playback_slot) + 1
         assert strip.get_visible()
         window.remove_header_widget(strip)
@@ -579,7 +580,7 @@ class TQueuePanelInWindow(TestCase):
         assert slot.panel is app.window.queue_panel
         assert app.window.queue_panel.get_parent().get_parent() is slot
         # in the main box of the window, with the other panels
-        assert slot.get_parent() is app.window.get_child()
+        assert slot.get_parent() is app.window.main_stack
 
     def test_dragging_queue_does_not_grow_the_window(self):
         window = app.window
@@ -590,7 +591,7 @@ class TQueuePanelInWindow(TestCase):
         window.show_all()
         pump()
 
-        root = window.get_child()
+        root = window.main_stack
         for index, panel in enumerate(
             (
                 window.browser_slot,
@@ -660,20 +661,74 @@ class TQueuePanelInWindow(TestCase):
         assert slot.get_allocated_height() > compact_height
         assert slot._on_release(grip, SimpleNamespace(button=1, y_root=80))
 
+    def _queue_in_window(self, expanded):
+        window = app.window
+        window.queue_panel.set_visible(True)
+        window.queue_panel.set_expanded(expanded)
+        window.show_all()
+        pump()
+        return window.queue_slot
+
+    def _assert_queue_has_room(self):
+        slot = app.window.queue_slot
+        minimum, _natural = slot._box.get_preferred_height()
+        assert slot.get_allocated_height() >= minimum
+        below = app.window.utility_slot.get_allocation().y
+        allocation = slot.get_allocation()
+        assert allocation.y + allocation.height <= below
+
+    def test_queue_is_never_smaller_than_it_needs(self):
+        slot = self._queue_in_window(expanded=True)
+        slot.set_size_spec("10px")
+        pump()
+        self._assert_queue_has_room()
+
+        grip = slot._grips[Gtk.PositionType.TOP]
+        assert slot._on_press(grip, SimpleNamespace(button=1, y_root=100))
+        assert slot._on_motion(grip, SimpleNamespace(y_root=400))
+        pump()
+        self._assert_queue_has_room()
+        assert slot._on_release(grip, SimpleNamespace(button=1, y_root=400))
+
+    def test_collapsed_queue_has_room_for_its_border(self):
+        slot = self._queue_in_window(expanded=False)
+        add_css = Gtk.CssProvider()
+        add_css.load_from_data(b"* { border: 3px solid red; }")
+        app.window.queue_panel.get_style_context().add_provider(
+            add_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        app.window.queue_panel.queue_resize()
+        pump()
+        self._assert_queue_has_room()
+        assert slot.get_allocated_height() == slot._minimum_height()
+
+    def test_pressing_the_grip_of_a_collapsed_queue_gives_it_room(self):
+        slot = self._queue_in_window(expanded=False)
+        grip = slot._grips[Gtk.PositionType.TOP]
+        assert slot._on_press(grip, SimpleNamespace(button=1, y_root=100))
+        pump()
+        self._assert_queue_has_room()
+        height = slot.get_allocated_height()
+        # The panel follows the pointer from the start, without a dead zone
+        assert slot._on_motion(grip, SimpleNamespace(y_root=80))
+        pump()
+        assert slot.get_allocated_height() == height + 20
+        assert slot._on_release(grip, SimpleNamespace(button=1, y_root=80))
+
     def test_locked_utility_has_no_resize_grip(self):
         window = app.window
         window.set_default_size(700, 900)
         window.add_sidebar(Gtk.Label(label="side"), "Side")
         window.show_all()
         pump()
-        stack = window.get_child()
+        stack = window.main_stack
         slot = window.utility_slot
         assert slot.get_mode() == "locked"
         assert stack.grip_edges(slot) == ()
 
     def test_queue_is_below_the_content(self):
         slot = app.window.queue_slot
-        root = app.window.get_child()
+        root = app.window.main_stack
         assert slot.get_parent() is root
         assert root.get_children().index(slot) > root.get_children().index(
             app.window.browser_slot
@@ -702,7 +757,7 @@ class TQueuePanelInWindow(TestCase):
             browser = browser.get_child()
             assert browser is not None
             assert browser.get_parent() is app.window.browser_panel.get_child()
-            window_width = app.window.get_child().get_allocation().width
+            window_width = app.window.main_stack.get_allocation().width
             assert queue.get_allocation().width == window_width, name
             assert queue.translate_coordinates(app.window, 0, 0)[0] == 0, name
             assert queue.get_parent().get_parent() is app.window.queue_slot, name
@@ -798,7 +853,7 @@ class TPanelStackResizing(TestCase):
         window.show_all()
         pump()
         self.window = window
-        self.stack = window.get_child()
+        self.stack = window.main_stack
 
     def tearDown(self):
         destroy_fake_app()
@@ -896,6 +951,28 @@ class TPanelStackResizing(TestCase):
         pump()
         assert self.stack._window_limit == PanelStack.NO_LIMIT
 
+    def test_stacks_fit_the_window_to_the_tallest_one(self):
+        self.window.browser_slot.set_mode("fixed")
+        pump()
+        height = self.window.get_allocated_height()
+        row = self.window.stack_row
+        side = row.add_stack("side", Gtk.PositionType.RIGHT)
+        slot = self.window.utility_slot
+        self.stack.unregister_panel(slot)
+        side.pack_start(slot, False, True, 0)
+        side.register_panel(slot)
+        slot.set_size_spec(f"{height + 100}px")
+        pump()
+        tallest = side._required_height(side._visible_children())
+        assert abs(side.get_allocated_height() - tallest) <= 2
+        assert self.stack._window_limit == side._window_limit
+        assert abs(side._window_limit - self.window.get_allocated_height()) <= 2
+
+        # One proportional panel in any stack is enough to free the window
+        self.window.browser_slot.set_mode("proportional")
+        pump()
+        assert side._window_limit == PanelStack.NO_LIMIT
+
     def test_fixed_size_constraints_are_in_the_stack_minimum(self):
         sizes = {
             self.window.playback_slot: 180,
@@ -965,7 +1042,7 @@ class TPanelStackResizing(TestCase):
     def test_a_drag_changes_the_fixed_panel_and_proportional_panels(self):
         self.window.queue_panel.set_expanded(True)
         pump()
-        menu = self.stack.get_children()[0]
+        menu = self.stack.get_toplevel().get_child().get_children()[0]
         proportional = set(self.stack.proportional_slots())
         for name in self.NAMES:
             slot = self._slot(name)
@@ -1203,7 +1280,7 @@ class TSidebarPanelInWindow(TestCase):
         assert slot.panel is sidebar_panel
         assert sidebar_panel.get_parent().get_parent() is slot
         # in the main box, above the content and the queue
-        assert slot.get_parent() is app.window.get_child()
+        assert slot.get_parent() is app.window.main_stack
         children = slot.get_parent().get_children()
         assert children.index(slot) < children.index(app.window.browser_slot)
         assert children.index(slot) < children.index(app.window.queue_slot)
@@ -1246,23 +1323,23 @@ class TSidebarPanelInWindow(TestCase):
         """A `UserInterfacePlugin` gets a panel of its own"""
         handler = UserInterfacePluginHandler()
         plugin = FakePlugin(Gtk.Label(label="from a plugin"))
-        before = app.window.get_child().get_children()
+        before = app.window.main_stack.get_children()
         handler.plugin_enable(plugin)
-        added = app.window.get_child().get_children()[len(before) :]
+        added = app.window.main_stack.get_children()[len(before) :]
         assert len(added) == 1
         assert isinstance(added[0].panel, panels.PluginPanel)
         assert added[0].panel.layout_name == "plugin-fakeplugin"
         assert plugin.widget.get_visible()
         assert app.window.sidebar_empty
         handler.plugin_disable(plugin)
-        assert app.window.get_child().get_children() == before
+        assert app.window.main_stack.get_children() == before
 
     def test_plugin_without_a_panel(self):
         handler = UserInterfacePluginHandler()
         plugin = FakePlugin(None)
-        before = app.window.get_child().get_children()
+        before = app.window.main_stack.get_children()
         handler.plugin_enable(plugin)
-        assert app.window.get_child().get_children() == before
+        assert app.window.main_stack.get_children() == before
         handler.plugin_disable(plugin)
 
     def test_spans_the_window_above_the_content(self):
@@ -1270,7 +1347,7 @@ class TSidebarPanelInWindow(TestCase):
         app.window.add_sidebar(Gtk.Label(label="x"), "Name")
         pump()
         sidebar_panel = app.window.sidebar_panel
-        window_width = app.window.get_child().get_allocation().width
+        window_width = app.window.main_stack.get_allocation().width
         # a pixel more on each side, as the notebook hides its frame at the edge
         assert window_width <= sidebar_panel.get_allocation().width <= window_width + 2
         assert sidebar_panel.translate_coordinates(app.window, 0, 0)[0] <= 0
@@ -1315,7 +1392,7 @@ class TSidebarPanelInWindow(TestCase):
     def test_spans_the_window_in_every_browser(self):
         self._show()
         app.window.add_sidebar(Gtk.Label(label="x"), "Name")
-        window_width = app.window.get_child().get_allocation().width
+        window_width = app.window.main_stack.get_allocation().width
         for browser in browsers.browsers:
             name = browsers.name(browser)
             assert app.window.select_browser(name, app.library, app.player)
@@ -1328,7 +1405,7 @@ class TSidebarPanelInWindow(TestCase):
         app.window.queue_panel.set_visible(True)
         app.window.add_sidebar(Gtk.Label(label="x"), "Name")
         pump()
-        width = app.window.get_child().get_allocation().width
+        width = app.window.main_stack.get_allocation().width
         assert app.window.queue_panel.get_allocation().width == width
 
     def test_browsers_get_the_space_back_when_it_goes(self):

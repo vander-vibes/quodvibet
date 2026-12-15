@@ -5,7 +5,7 @@
 # the Free Software Foundation; either version 2 of the License, or
 # (at your option) any later version.
 
-"""The controls for the sizing of a panel.
+"""The controls for the sizing of a panel, or of a panel stack.
 
 Shared by the "Layout" view and the "Panel Editor".
 """
@@ -20,7 +20,6 @@ from quodlibet.qltk.panelslot import (
     PROPORTIONAL,
     SIZE_SPEC_RE,
     SIZING_MODES,
-    PanelSlot,
     parse_size_spec,
 )
 
@@ -51,7 +50,10 @@ def _value_tooltip(mode: str) -> str:
 
 
 class SizingControl(Gtk.Box):
-    """The sizing mode, value and steppers of one `PanelSlot`.
+    """The sizing mode, value and steppers of one sizable thing.
+
+    That is a `PanelSlot` for the height of a panel, or a `StackWidth`: they
+    have the same sizing methods.
 
     Changes are applied to the slot right away. A typed value is applied on
     Enter, on leaving the entry, or by `commit()`.
@@ -63,9 +65,9 @@ class SizingControl(Gtk.Box):
         "value-edited": (GObject.SignalFlags.RUN_LAST, None, ()),
     }
 
-    def __init__(self, slot: Gtk.Widget, panel: Gtk.Widget):
+    def __init__(self, slot, panel: Gtk.Widget):
         super().__init__(spacing=2)
-        self._slot = slot if isinstance(slot, PanelSlot) else None
+        self._slot = slot if hasattr(slot, "set_mode") else None
         self._panel = panel
         self._shift = {}
         # What the entry was last set to, to tell it apart from typed text

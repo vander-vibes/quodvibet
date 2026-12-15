@@ -19,6 +19,11 @@ Panels can be added to the default ones from the "Layout" window: those that
 plugins provide, and blank ones, for which a source file is written into
 `quodlibet.qltk.panels`, to be filled in by a developer.
 
+The panels are in one or more stacks, side by side (see
+`quodlibet.qltk.panelstackrow`). The
+"Layout" window lists them in the `PanelStackEditor` of
+`quodlibet.qltk.panelstackeditor`.
+
 The settings of a single panel are edited in the "Panel Editor" (see
 `quodlibet.qltk.paneleditor`), the other view of the "Layout" window.
 """
@@ -38,17 +43,22 @@ from configparser import Error
 from dataclasses import dataclass
 from functools import partial
 
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gtk
 
 import quodlibet
-from quodlibet import _, print_d, print_w, qltk, util
+from quodlibet import _, print_d, print_w
 from quodlibet.plugins import PluginManager
 from quodlibet.plugins.gui import UserInterfacePlugin
 from quodlibet.qltk import Icons
-from quodlibet.qltk.getstring import GetStringDialog
-from quodlibet.qltk.msg import ConfirmationPrompt, ErrorMessage
+from quodlibet.qltk.panelborder import (
+    BORDER_CLASS,
+    BORDER_STYLES,
+    DEFAULT_BORDER_STYLE,
+    draw_border,
+    parse_color,
+    remove_border,
+)
 from quodlibet.qltk.panelslot import PanelSlot, PanelStack
-from quodlibet.qltk.sizingcontrol import SizingControl
 from quodlibet.qltk.window import PersistentWindowMixin, UniqueWindow
 from quodlibet.util.config import Config
 from quodlibet.util.dprint import print_exc
@@ -59,6 +69,10 @@ LAYOUT_FILENAME = "layout"
 WINDOW_SECTION = "window"
 ADDED_OPTION = "added_panels"
 """The names of the panels that were added to the default ones"""
+STACKS_OPTION = "stacks"
+"""The ids of the panel stacks, from left to right"""
+STACK_OPTION = "stack"
+"""The stack of a panel, unless it is in the main one"""
 REMOVED_OPTION = "removed_panels"
 """The default and plugin panels that were removed, and so are not shown"""
 NEW_PANEL_SIZE = "60px"
@@ -82,6 +96,9 @@ class LayoutConfig(Config):
     def remove_section(self, section):
         """Forget all options of `section`, if there is one"""
         self._config.remove_section(section)
+
+    def sections(self) -> list[str]:
+        return self._config.sections()
 
 
 layout_config = LayoutConfig()
@@ -131,9 +148,7 @@ def save_layout() -> bool:
 
 PANELS_PACKAGE = "quodlibet.qltk.panels"
 
-# The state is kept as style classes on the widgets themselves, so there is
-# nothing to keep in sync, nor to leak, on the Python side.
-BORDER_CLASS = "ql-panel-layout-border"
+# The default border color of each panel
 BORDER_COLORS = {
     "BrowserPanel": "#e5484d",
     "PlaybackPanel": "#3584e4",
@@ -143,26 +158,11 @@ BORDER_COLORS = {
     # all panels which are not default ones
     "AddedPanel": "#e5a50a",
 }
+# The state is kept as style classes on the widgets themselves
 HIDDEN_CLASS = "ql-panel-layout-hidden"
 """Hidden from the Layout window"""
 NO_SHOW_ALL_CLASS = "ql-panel-layout-no-show-all"
 """Had `no_show_all` set before we hid it, and gets it back"""
-
-
-def _border_color_class(panel_name):
-    suffix = panel_name.removesuffix("Panel").lower()
-    return f"{BORDER_CLASS}-{suffix}"
-
-
-BORDER_CSS = "\n".join(
-    [
-        f".{BORDER_CLASS} {{ border: 2px solid #e5484d; }}",
-        *(
-            f".{BORDER_CLASS}.{_border_color_class(type_)} {{ border-color: {color}; }}"
-            for type_, color in BORDER_COLORS.items()
-        ),
-    ]
-).encode()
 
 
 def panel_name(panel: Gtk.Widget) -> str:
@@ -183,11 +183,15 @@ class Entry:
     container: Gtk.Widget
     """What gets hidden: the panel, or whatever wraps it in the main box"""
     slot: Gtk.Widget
-    """The child of the main box that it is in"""
+    """The child of a panel stack that it is in"""
+
+    @property
+    def stack(self) -> PanelStack:
+        return self.slot.get_parent()
 
     @property
     def movable(self) -> bool:
-        """If it has its place in the main box to itself"""
+        """If it has its place in a stack to itself"""
         return self.container is self.slot
 
     @property
@@ -272,22 +276,22 @@ def create_slot(panel: Gtk.Widget, **kwargs) -> PanelSlot:
 
 
 def find_entries(window: Gtk.Window) -> list[Entry]:
-    """The panels of the main window in UI order (top to bottom).
+    """The panels of the main window: stack by stack from left to right, and
+    each from top to bottom.
 
     The children of a Gtk.Box are listed in the order they appear on screen,
     also when `pack_start()` and `pack_end()` are mixed."""
-    root = window.get_child()
-    if not isinstance(root, Gtk.Box):
+    row = getattr(window, "stack_row", None)
+    if row is None:
         return []
 
     entries = []
-    for child in root.get_children():
-        found = _entries_in(child, child)
-        if found:
-            entries.extend(found)
-        # The menu bar and widgets that plugins add to the window header are
-        # not panels. Skipping them keeps the list about panels and stops them
-        # from being moved by mistake.
+    for stack in row.get_stacks():
+        for child in stack.get_children():
+            # Widgets that plugins add to the window header are not panels.
+            # Skipping them keeps the list about panels and stops them from
+            # being moved by mistake.
+            entries.extend(_entries_in(child, child))
     return entries
 
 
@@ -299,40 +303,57 @@ def has_border(entry: Entry) -> bool:
     return _has_class(entry.widget, BORDER_CLASS)
 
 
-_border_css_installed = False
-
-
-def _install_border_css():
-    """Add the border styles to the screen, the first time they are needed"""
-    global _border_css_installed
-
-    if _border_css_installed:
-        return
-    provider = Gtk.CssProvider()
-    provider.load_from_data(BORDER_CSS)
-    Gtk.StyleContext.add_provider_for_screen(
-        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-    )
-    _border_css_installed = True
-
-
 def _border_type(entry: Entry) -> str:
     return "AddedPanel" if entry.added else type(entry.widget).__name__
+
+
+def default_border_color(entry: Entry) -> str:
+    return BORDER_COLORS.get(_border_type(entry), BORDER_COLORS["AddedPanel"])
+
+
+def get_border_color(entry: Entry) -> str:
+    """The color of the panel's border, as "#rrggbb" """
+    saved = layout_config.get(panel_name(entry.widget), "border_color", "")
+    return parse_color(saved) or default_border_color(entry)
+
+
+def get_border_style(entry: Entry) -> str:
+    """One of `BORDER_STYLES`"""
+    name = panel_name(entry.widget)
+    saved = layout_config.get(name, "border_style", DEFAULT_BORDER_STYLE)
+    return saved if saved in BORDER_STYLES else DEFAULT_BORDER_STYLE
+
+
+def _set_border_option(entry: Entry, option: str, value: str, default: str):
+    """Save a part of the border's look, and redraw a border which is shown"""
+    name = panel_name(entry.widget)
+    if value != default:
+        layout_config.set(name, option, value)
+    elif layout_config.has_option(name, option):
+        layout_config.remove_option(name, option)
+    if has_border(entry):
+        draw_border(entry.widget, get_border_color(entry), get_border_style(entry))
+
+
+def set_border_color(entry: Entry, color: str):
+    parsed = parse_color(color)
+    if parsed is None:
+        raise ValueError(f"Invalid border color: {color}")
+    _set_border_option(entry, "border_color", parsed, default_border_color(entry))
+
+
+def set_border_style(entry: Entry, style: str):
+    if style not in BORDER_STYLES:
+        raise ValueError(f"Invalid border style: {style}")
+    _set_border_option(entry, "border_style", style, DEFAULT_BORDER_STYLE)
 
 
 def set_border(entry: Entry, on: bool):
     layout_config.set(panel_name(entry.widget), "border", str(on))
     if on:
-        _install_border_css()
-    context = entry.widget.get_style_context()
-    if on:
-        context.add_class(BORDER_CLASS)
-        if _border_type(entry) in BORDER_COLORS:
-            context.add_class(_border_color_class(_border_type(entry)))
+        draw_border(entry.widget, get_border_color(entry), get_border_style(entry))
     else:
-        context.remove_class(BORDER_CLASS)
-        context.remove_class(_border_color_class(_border_type(entry)))
-    entry.widget.queue_draw()
+        remove_border(entry.widget)
 
 
 def set_shown(entry: Entry, shown: bool):
@@ -367,6 +388,76 @@ def set_shown(entry: Entry, shown: bool):
     else:
         for target in reversed(targets):
             target.hide()
+
+
+# --- the panel stacks
+
+
+def panel_stacks(window: Gtk.Window) -> list[PanelStack]:
+    """The stacks of the main window, from left to right"""
+    return window.stack_row.get_stacks()
+
+
+def _saved_stack(window: Gtk.Window, name: str) -> PanelStack:
+    """The stack the panel called `name` belongs in"""
+    stack_id = layout_config.get(name, STACK_OPTION, PanelStack.MAIN_ID)
+    stacks = panel_stacks(window)
+    return next((s for s in stacks if s.stack_id == stack_id), window.main_stack)
+
+
+def _set_saved_stack(name: str, stack: PanelStack):
+    if stack.stack_id != PanelStack.MAIN_ID:
+        layout_config.set(name, STACK_OPTION, stack.stack_id)
+    elif layout_config.has_option(name, STACK_OPTION):
+        layout_config.remove_option(name, STACK_OPTION)
+
+
+def _save_stack_ids(window: Gtk.Window):
+    ids = [stack.stack_id for stack in panel_stacks(window)]
+    if ids != [PanelStack.MAIN_ID]:
+        layout_config.setstringlist(WINDOW_SECTION, STACKS_OPTION, ids)
+    elif layout_config.has_option(WINDOW_SECTION, STACKS_OPTION):
+        layout_config.remove_option(WINDOW_SECTION, STACKS_OPTION)
+
+
+def add_stack(window: Gtk.Window, side: Gtk.PositionType) -> PanelStack:
+    """Add an empty panel stack at the far left or right of the main window"""
+    used = {stack.stack_id for stack in panel_stacks(window)}
+    number = 1
+    while f"stack{number}" in used:
+        number += 1
+    stack = window.stack_row.add_stack(f"stack{number}", side)
+    _save_stack_ids(window)
+    return stack
+
+
+def remove_stack(window: Gtk.Window, stack: PanelStack):
+    """Remove a stack with no listed panels.
+
+    Raises `ValueError` for the main stack, or one with panels."""
+    listed = any(e.stack is stack for e in listed_entries(window))
+    if stack is window.main_stack or listed:
+        raise ValueError(_("This stack can't be removed."))
+    # Removed default panels are still there, only hidden
+    for entry in find_entries(window):
+        if entry.stack is stack:
+            _relocate(entry.slot, window.main_stack)
+    # A new stack of this id must not get the panels which were in this one
+    for section in layout_config.sections():
+        if layout_config.get(section, STACK_OPTION, "") == stack.stack_id:
+            layout_config.remove_option(section, STACK_OPTION)
+    window.stack_row.remove_stack(stack)
+    _save_stack_ids(window)
+
+
+def _relocate(slot: Gtk.Widget, stack: PanelStack):
+    """Put a slot at the bottom of another stack"""
+    source = slot.get_parent()
+    if source is stack:
+        return
+    source.unregister_panel(slot)
+    stack.pack_start(slot, False, True, 0)
+    stack.register_panel(slot)
 
 
 # --- added panels
@@ -459,14 +550,14 @@ def _find_entry(window: Gtk.Window, name: str) -> Entry | None:
 
 
 def _pack(window: Gtk.Window, panel: Gtk.Widget, size: str) -> Gtk.Widget:
-    """Put a panel below all the others, and return its slot"""
+    """Put a panel at the bottom of its stack, and return its slot"""
     panel.show()
     slot = create_slot(panel)
     if slot.get_size_spec() is None:
         slot.set_size_spec(size)
-    root = window.get_child()
-    root.pack_start(slot, False, True, 0)
-    root.register_panel(slot)
+    stack = _saved_stack(window, panel_name(panel))
+    stack.pack_start(slot, False, True, 0)
+    stack.register_panel(slot)
     return slot
 
 
@@ -474,12 +565,13 @@ def _unpack(window: Gtk.Window, entry: Entry):
     """Take an added panel out of the window. Its settings are kept."""
     if release := getattr(entry.widget, "release", None):
         release()
-    window.get_child().unregister_panel(entry.slot)
+    entry.stack.unregister_panel(entry.slot)
     entry.slot.destroy()
 
 
-def add_panel(window: Gtk.Window, text: str) -> Entry:
-    """Add a blank panel called `text` below the other panels.
+def add_panel(window: Gtk.Window, text: str, stack: PanelStack | None = None) -> Entry:
+    """Add a blank panel called `text` at the bottom of `stack`, which is the
+    main one by default.
 
     Its source file is created, unless there is one already (such as for a
     panel that was removed before), which is then used as it is.
@@ -501,6 +593,7 @@ def add_panel(window: Gtk.Window, text: str) -> Entry:
     panel = _panel_class(name)()
     # Nothing that was set for an earlier panel of this name carries over
     layout_config.remove_section(name)
+    _set_saved_stack(name, stack or window.main_stack)
     slot = _pack(window, panel, NEW_PANEL_SIZE)
     _set_added_names([*_added_names(), name])
     _save_order_if_set(window)
@@ -536,10 +629,16 @@ def unmark_removed(name: str):
         _set_removed_names([n for n in names if n != name])
 
 
-def listed_entries(window: Gtk.Window) -> list[Entry]:
-    """The panels which are in the layout: all but the removed ones"""
+def listed_entries(window: Gtk.Window, stack: PanelStack | None = None) -> list[Entry]:
+    """The panels which are in the layout: all but the removed ones.
+
+    With a `stack`, only those in it."""
     removed = _removed_names()
-    return [e for e in find_entries(window) if panel_name(e.widget) not in removed]
+    return [
+        e
+        for e in find_entries(window)
+        if panel_name(e.widget) not in removed and stack in (None, e.stack)
+    ]
 
 
 def _drop_from_order(name: str):
@@ -632,14 +731,16 @@ def remove_plugin_panel(window: Gtk.Window, plugin_id: str):
 # --- what can be added
 
 
-def _restore_plugin_panel(window: Gtk.Window, name: str):
+def _restore_plugin_panel(window: Gtk.Window, name: str, stack: PanelStack):
     unmark_removed(name)
+    _set_saved_stack(name, stack)
     _show_plugin_panel(window, name)
 
 
-def _enable_plugin(window: Gtk.Window, plugin):
+def _enable_plugin(window: Gtk.Window, plugin, stack: PanelStack):
     name = plugin_panel_name(plugin.id)
     unmark_removed(name)
+    _set_saved_stack(name, stack)
     manager = PluginManager.instance
     manager.enable(plugin, True)
     manager.save()
@@ -685,8 +786,11 @@ class AvailablePanel:
     discard: Discard | None = None
 
 
-def available_panels(window: Gtk.Window) -> list[AvailablePanel]:
-    """The panels which are not default ones, and can be added"""
+def available_panels(
+    window: Gtk.Window, stack: PanelStack | None = None
+) -> list[AvailablePanel]:
+    """The panels which are not default ones, and can be added to `stack`"""
+    stack = stack or window.main_stack
     present = {panel_name(e.widget) for e in find_entries(window)}
     registered = _registered_plugins(window)
     plugins = _ui_plugins()
@@ -707,13 +811,13 @@ def available_panels(window: Gtk.Window) -> list[AvailablePanel]:
                 Icons.PROCESS_STOP,
                 partial(_disable_plugin, window, plugin),
             )
-        add = partial(_restore_plugin_panel, window, name)
+        add = partial(_restore_plugin_panel, window, name, stack)
         found.append(AvailablePanel(title, _("Provided by a plugin"), add, discard))
 
     manager = PluginManager.instance
     for name, plugin in plugins.items():
         if not manager.enabled(plugin) and name not in registered:
-            add = partial(_enable_plugin, window, plugin)
+            add = partial(_enable_plugin, window, plugin, stack)
             found.append(AvailablePanel(plugin.name, _("Enables the plugin"), add))
 
     directory = panels_directory()
@@ -734,25 +838,33 @@ def available_panels(window: Gtk.Window) -> list[AvailablePanel]:
             Icons.EDIT_DELETE,
             partial(delete_panel, window, match[1]),
         )
-        add = partial(add_panel, window, title)
+        add = partial(add_panel, window, title, stack)
         found.append(AvailablePanel(title, filename, add, discard))
 
     return sorted(found, key=lambda panel: panel.title.casefold())
 
 
 _default_orders: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-"""The default panel slots of each main box, in the order before reordering"""
+"""The default panel slots of each main stack, in their original order"""
 
 
 def _panel_slots(window: Gtk.Window) -> list[Gtk.Widget]:
-    """The children of the main box that hold panels, top to bottom"""
+    """The slots that hold panels, in the order of `find_entries()`"""
     return list(dict.fromkeys(entry.slot for entry in find_entries(window)))
+
+
+def _remember_default_order(window: Gtk.Window):
+    """Must be called before any panel is added or moved"""
+    if window.main_stack not in _default_orders:
+        _default_orders[window.main_stack] = [
+            e.slot for e in find_entries(window) if not e.added
+        ]
 
 
 def _default_order(window: Gtk.Window) -> list[Gtk.Widget] | None:
     """The order without any reordering: the default panels as they were, then
-    the added ones as they were added. `None` if nothing was ever reordered."""
-    cached = _default_orders.get(window.get_child())
+    the added ones as they were added. `None` if it isn't known."""
+    cached = _default_orders.get(window.main_stack)
     if cached is None:
         return None
     entries = find_entries(window)
@@ -786,29 +898,26 @@ def _save_order_if_set(window: Gtk.Window):
         _save_order(window)
 
 
-def _set_order(window: Gtk.Window, slots: list[Gtk.Widget]):
-    """Arrange the panel `slots` in the places that panels take up now.
+def _set_order(stack: PanelStack, slots: list[Gtk.Widget]):
+    """Arrange the panel `slots` in the places that they take up in `stack`.
 
-    Everything else (the menu bar, header widgets) stays where it is."""
-    root = window.get_child()
-    if root not in _default_orders:
-        _default_orders[root] = list(
-            dict.fromkeys(e.slot for e in find_entries(window) if not e.added)
-        )
-    children = root.get_children()
+    Everything else (header widgets) stays where it is."""
+    children = stack.get_children()
     places = [i for i, child in enumerate(children) if child in slots]
     for place, slot in zip(places, slots, strict=True):
         children[place] = slot
     for position, child in enumerate(children):
-        root.reorder_child(child, position)
+        stack.reorder_child(child, position)
 
 
 def move(window: Gtk.Window, entry: Entry, position: int) -> bool:
-    """Move `entry` to `position` among the listed panels, counted from 0.
+    """Move `entry` to `position` among the listed panels of its stack,
+    counted from 0.
 
-    The panels in between move up or down to make room. Panels never go above
-    the menu bar, as that isn't listed. Returns whether anything moved."""
-    slots = list(dict.fromkeys(e.slot for e in listed_entries(window)))
+    The panels in between move up or down to make room. Returns whether
+    anything moved."""
+    stack = entry.stack
+    slots = list(dict.fromkeys(e.slot for e in listed_entries(window, stack)))
     if not entry.movable or entry.slot not in slots:
         return False
     position = max(0, min(position, len(slots) - 1))
@@ -817,30 +926,58 @@ def move(window: Gtk.Window, entry: Entry, position: int) -> bool:
 
     slots.remove(entry.slot)
     slots.insert(position, entry.slot)
-    _set_order(window, slots)
+    _set_order(stack, slots)
+    _save_order(window)
+    return True
+
+
+def move_to_stack(
+    window: Gtk.Window, entry: Entry, stack: PanelStack, position: int | None = None
+) -> bool:
+    """Move `entry` to another stack, to `position` among its listed panels, or
+    to the bottom. Returns whether anything moved."""
+    if not entry.movable or entry.stack is stack:
+        return False
+    listed = [e.slot for e in listed_entries(window, stack)]
+    _relocate(entry.slot, stack)
+    slots = [e.slot for e in find_entries(window) if e.stack is stack]
+    if position is not None and 0 <= position < len(listed):
+        slots.remove(entry.slot)
+        slots.insert(slots.index(listed[position]), entry.slot)
+        _set_order(stack, slots)
+    _set_saved_stack(panel_name(entry.widget), stack)
     _save_order(window)
     return True
 
 
 def has_moved(window: Gtk.Window) -> bool:
+    if any(e.stack is not window.main_stack for e in find_entries(window)):
+        return True
     default = _default_order(window)
     return default is not None and default != _panel_slots(window)
 
 
 def restore_order(window: Gtk.Window):
-    """Put the panels back in their default order, added ones at the bottom"""
+    """Put all panels back into the main stack, in their default order, added
+    ones at the bottom. Empty stacks stay."""
     layout_config.remove_option(WINDOW_SECTION, "order")
+    for entry in find_entries(window):
+        if entry.stack is not window.main_stack:
+            _relocate(entry.slot, window.main_stack)
+            _set_saved_stack(panel_name(entry.widget), window.main_stack)
     default = _default_order(window)
     if default is not None:
-        _set_order(window, default)
+        _set_order(window.main_stack, default)
 
 
 def apply_layout(window: Gtk.Window):
-    """Add the saved added panels to `window`, then apply the saved order,
-    visibility and borders to its panels.
+    """Create the saved stacks and added panels of `window`, then apply the
+    saved order, visibility and borders.
 
     Sizing is applied by each `PanelSlot` itself, and the visibility of the
     queue by its `QueuePanel`."""
+    _remember_default_order(window)
+    _create_saved_stacks(window)
     for name in _added_names():
         try:
             _pack(window, _panel_class(name)(), NEW_PANEL_SIZE)
@@ -850,9 +987,26 @@ def apply_layout(window: Gtk.Window):
             print_w(f"Loading the panel {name!r} failed")
             print_exc()
 
+    for entry in find_entries(window):
+        _relocate(entry.slot, _saved_stack(window, panel_name(entry.widget)))
     _apply_saved_order(window)
     for entry in find_entries(window):
         _apply_settings(entry)
+
+
+def _create_saved_stacks(window: Gtk.Window):
+    ids = layout_config.getstringlist(WINDOW_SECTION, STACKS_OPTION, [])
+    ids = list(dict.fromkeys(i for i in ids if i.isidentifier()))
+    if PanelStack.MAIN_ID not in ids:
+        ids.insert(0, PanelStack.MAIN_ID)
+    main = ids.index(PanelStack.MAIN_ID)
+    present = {stack.stack_id for stack in panel_stacks(window)}
+    # Each is added at the far end, so those on the left go nearest first
+    left = [(i, Gtk.PositionType.LEFT) for i in reversed(ids[:main])]
+    right = [(i, Gtk.PositionType.RIGHT) for i in ids[main + 1 :]]
+    for stack_id, side in left + right:
+        if stack_id not in present:
+            window.stack_row.add_stack(stack_id, side)
 
 
 def _apply_saved_order(window: Gtk.Window):
@@ -865,7 +1019,9 @@ def _apply_saved_order(window: Gtk.Window):
         return order.index(name) if name in order else len(order)
 
     entries = sorted(find_entries(window), key=position)
-    _set_order(window, list(dict.fromkeys(e.slot for e in entries)))
+    for stack in panel_stacks(window):
+        slots = [e.slot for e in entries if e.stack is stack]
+        _set_order(stack, list(dict.fromkeys(slots)))
 
 
 def _apply_settings(entry: Entry):
@@ -879,487 +1035,10 @@ def _apply_settings(entry: Entry):
 
 # --- the "Layout" window
 
-DRAG_TARGET = "application/x-quodlibet-panel"
-"""What a dragged row of the table carries: the name of its panel"""
-SIZING_COLUMN = 5
-HIDDEN_OPACITY = 0.4
-"""How strongly the row of a hidden panel shows"""
-
-
-class _DragHandle(Gtk.EventBox):
-    """What a row of the table is dragged by"""
-
-    def __init__(self, entry: Entry):
-        super().__init__()
-        self.entry = entry
-        self.add(Gtk.Image.new_from_icon_name(Icons.OPEN_MENU, Gtk.IconSize.BUTTON))
-
-        if not entry.movable:
-            self.set_sensitive(False)
-            self.set_tooltip_text(_("It shares its place with other panels"))
-            return
-
-        self.set_tooltip_text(_("Drag to reorder"))
-        target = Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_APP, 0)
-        self.drag_source_set(
-            Gdk.ModifierType.BUTTON1_MASK, [target], Gdk.DragAction.MOVE
-        )
-        self.connect("realize", self._on_realize)
-        self.connect("drag-begin", self._on_drag_begin)
-        self.connect("drag-data-get", self._on_drag_data_get)
-
-    def _on_realize(self, widget):
-        window = self.get_window()
-        window.set_cursor(Gdk.Cursor.new_from_name(window.get_display(), "grab"))
-
-    def _on_drag_begin(self, widget, context):
-        label = Gtk.Label(label=self.entry.display_title, margin=6)
-        label.show()
-        Gtk.drag_set_icon_widget(context, label, 0, 0)
-
-    def _on_drag_data_get(self, widget, context, selection, info, time):
-        name = panel_name(self.entry.widget)
-        selection.set(selection.get_target(), 8, name.encode("ascii"))
-
-
-class _PanelItem(Gtk.MenuItem):
-    """An entry of the "+" menu with a "×" beside it.
-
-    A menu item can't hold a button which works, so the menu checks with
-    `is_on_close()` whether a click was on the "×".
-    """
-
-    def __init__(self, panel: AvailablePanel):
-        super().__init__()
-        self.panel = panel
-        box = Gtk.Box(spacing=18)
-        box.pack_start(Gtk.Label(label=panel.title, xalign=0), True, True, 0)
-        self._close = Gtk.Image.new_from_icon_name(
-            "window-close-symbolic", Gtk.IconSize.MENU
-        )
-        if panel.discard is None:
-            # Kept, so that the entries line up
-            self._close.set_opacity(0)
-        box.pack_start(self._close, False, False, 0)
-        self.add(box)
-        self.set_tooltip_text(panel.tooltip)
-
-    def is_on_close(self, x_root: float, y_root: float) -> bool:
-        window = self._close.get_window()
-        if self.panel.discard is None or window is None:
-            return False
-        _known, x, y = window.get_origin()
-        area = self._close.get_allocation()
-        # A few pixels around the icon count too
-        return (
-            -4 <= x_root - x - area.x < area.width + 4
-            and -4 <= y_root - y - area.y < area.height + 4
-        )
-
-
-class PanelLayoutEditor(Gtk.Box):
-    """A table of the panels, in the order of the UI.
-
-    `on_edit` is called with the `Entry` of a panel whose "Edit" button was
-    pressed. Without it, those buttons are insensitive.
-    """
-
-    def __init__(self, window, on_edit: Callable[[Entry], None] | None = None):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._window = window
-        self._on_edit = on_edit
-        self._table = None
-        self._rows = []
-        self._row_details = []
-        self._drop_gap = None
-        self._refresh_source = 0
-        self._add_menu = None
-        self._stack = None
-        self._stack_handler = 0
-
-        self._body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.pack_start(self._body, False, True, 0)
-
-        buttons = Gtk.Box(spacing=6)
-        buttons.set_halign(Gtk.Align.START)
-        refresh = Gtk.Button.new_from_icon_name(Icons.VIEW_REFRESH, Gtk.IconSize.BUTTON)
-        refresh.set_tooltip_text(_("Reload the list of panels"))
-        refresh.connect("clicked", lambda *args: self.refresh())
-        buttons.pack_start(refresh, False, True, 0)
-        self._restore = Gtk.Button.new_from_icon_name(
-            Icons.EDIT_UNDO, Gtk.IconSize.BUTTON
-        )
-        self._restore.set_tooltip_text(_("Restore the original order"))
-        self._restore.connect("clicked", self._on_restore_clicked)
-        buttons.pack_start(self._restore, False, True, 0)
-        self._body.pack_end(buttons, False, True, 0)
-
-        self.connect("destroy", self._on_destroy)
-        self.refresh()
-        self.show_all()
-
-    def _on_destroy(self, *args):
-        if self._refresh_source:
-            GLib.source_remove(self._refresh_source)
-            self._refresh_source = 0
-        self._watch(None)
-
-    def _watch(self, stack):
-        """Follow `stack` for changes that are not made from this table."""
-        if self._stack is stack:
-            return
-        if self._stack is not None and self._stack_handler:
-            self._stack.disconnect(self._stack_handler)
-        self._stack = stack
-        self._stack_handler = (
-            stack.connect("layout-changed", self._on_layout_changed)
-            if stack is not None
-            else 0
-        )
-
-    def _on_layout_changed(self, _stack):
-        # Plugins add and remove panels also while the table is open
-        listed = [entry.slot for entry in listed_entries(self._window)]
-        if [row[0].slot for row in self._rows] != listed:
-            self._schedule_refresh()
-        else:
-            self._update_status()
-
-    def _schedule_refresh(self):
-        if not self._refresh_source:
-            self._refresh_source = GLib.idle_add(self._on_refresh_idle)
-
-    def _update_status(self):
-        """Show panel mode, configured value, and visibility."""
-        for row, details in zip(self._rows, self._row_details, strict=True):
-            entry, visible, visible_handler, sizing = row
-            # Only showing the state, which must not be saved as a choice
-            visible.handler_block(visible_handler)
-            visible.set_active(entry.container.get_visible())
-            visible.handler_unblock(visible_handler)
-            # Only dimmed, not made insensitive: GTK 3 reports a wrong drop
-            # position while a row is dragged over an insensitive widget
-            opacity = 1.0 if entry.container.get_visible() else HIDDEN_OPACITY
-            for widget in details:
-                widget.set_opacity(opacity)
-            sizing.update()
-
-    def refresh(self):
-        """Rebuild the table from the current state of the window"""
-        if self._table is not None:
-            self._table.destroy()
-            self._table = None
-        self._rows = []
-        self._row_details = []
-
-        window = self._window
-        self._restore.set_sensitive(has_moved(window))
-        table = self._build_table(listed_entries(window))
-        self._table = table
-        self._body.pack_start(table, False, True, 0)
-        table.show_all()
-        root = window.get_child()
-        self._watch(root if isinstance(root, PanelStack) else None)
-        self._update_status()
-
-    def _build_table(self, entries: list[Entry]) -> Gtk.Grid:
-        grid = Gtk.Grid(column_spacing=12, row_spacing=6)
-        self._accept_drops(grid)
-
-        # The column of checkboxes, between "#" and "Panel", has no header
-        headers = {0: _("Move"), 1: _("#"), 3: _("Panel")}
-        headers |= {SIZING_COLUMN: _("Sizing"), 6: _("Border")}
-        for column, text in headers.items():
-            header = Gtk.Label(xalign=0)
-            header.set_markup(f"<b>{util.escape(text)}</b>")
-            grid.attach(header, column, 0, 1, 1)
-
-        add = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
-        add.set_tooltip_text(_("Add a panel"))
-        add.connect("clicked", self._on_add_clicked)
-        grid.attach(add, 0, len(entries) + 1, 1, 1)
-
-        for row, entry in enumerate(entries, start=1):
-            grid.attach(_DragHandle(entry), 0, row, 1, 1)
-
-            number = Gtk.Label(label=str(row), xalign=1)
-            title = Gtk.Label(xalign=0, hexpand=True)
-            title.set_tooltip_text(entry.tooltip)
-            grid.attach(number, 1, row, 1, 1)
-            grid.attach(title, 3, row, 1, 1)
-            title.set_text(entry.display_title)
-
-            edit = Gtk.Button.new_from_icon_name(
-                "document-edit-symbolic", Gtk.IconSize.BUTTON
-            )
-            edit.set_relief(Gtk.ReliefStyle.NONE)
-            edit.set_tooltip_text(_("Edit"))
-            edit.set_sensitive(self._on_edit is not None)
-            edit.connect("clicked", self._on_edit_clicked, entry)
-            grid.attach(edit, 4, row, 1, 1)
-
-            visible = Gtk.CheckButton(active=entry.container.get_visible())
-            visible.set_tooltip_text(_("Visible"))
-            visible_handler = visible.connect(
-                "toggled", self._on_visible_toggled, entry
-            )
-            grid.attach(visible, 2, row, 1, 1)
-
-            sizing = SizingControl(entry.slot, entry.widget)
-            grid.attach(sizing, SIZING_COLUMN, row, 1, 1)
-
-            border = Gtk.CheckButton(active=has_border(entry))
-            border.connect("toggled", self._on_border_toggled, entry)
-            grid.attach(border, 6, row, 1, 1)
-
-            remove = Gtk.Button.new_from_icon_name(
-                "list-remove-symbolic", Gtk.IconSize.BUTTON
-            )
-            remove.set_tooltip_text(_("Remove this panel"))
-            remove.connect("clicked", self._on_remove_clicked, entry)
-            grid.attach(remove, 7, row, 1, 1)
-
-            # What is greyed out while the panel is hidden
-            self._row_details.append((number, title, sizing, border))
-            self._rows.append((entry, visible, visible_handler, sizing))
-
-        return grid
-
-    # --- reordering by drag and drop
-
-    def _accept_drops(self, grid: Gtk.Grid):
-        """Let rows be dropped anywhere on `grid`."""
-        target = Gtk.TargetEntry.new(DRAG_TARGET, Gtk.TargetFlags.SAME_APP, 0)
-        # The line between the rows is drawn here, instead of GTK's highlight
-        grid.drag_dest_set(
-            Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP,
-            [target],
-            Gdk.DragAction.MOVE,
-        )
-        grid.connect("drag-motion", self._on_drag_motion)
-        grid.connect("drag-leave", self._on_drag_leave)
-        grid.connect("drag-data-received", self._on_drag_data_received)
-        grid.connect_after("draw", self._on_draw_drop_line)
-
-    def _row_bounds(self, grid: Gtk.Grid) -> list[tuple[int, int]]:
-        """The top and bottom of each panel row, relative to `grid`."""
-        bounds = []
-        for row in range(1, len(self._rows) + 1):
-            # The sizing controls are the tallest cell of a row
-            cell = grid.get_child_at(SIZING_COLUMN, row)
-            _x, top = cell.translate_coordinates(grid, 0, 0)
-            bounds.append((top, top + cell.get_allocated_height()))
-        return bounds
-
-    def _gap_at(self, grid: Gtk.Grid, y: int) -> int:
-        """The gap between rows that is nearest to `y`: 0 is above the first."""
-        return sum(y > (top + bottom) / 2 for top, bottom in self._row_bounds(grid))
-
-    def _set_drop_gap(self, grid: Gtk.Grid, gap: int | None):
-        if gap != self._drop_gap:
-            self._drop_gap = gap
-            grid.queue_draw()
-
-    def _on_drag_motion(self, grid, context, x, y, time):
-        self._set_drop_gap(grid, self._gap_at(grid, y))
-        # Let GTK go on to set the drag status
-        return False
-
-    def _on_drag_leave(self, grid, context, time):
-        self._set_drop_gap(grid, None)
-
-    def _on_drag_data_received(self, grid, context, x, y, selection, info, time):
-        name = (selection.get_data() or b"").decode("ascii")
-        moved = self._drop_panel(name, self._gap_at(grid, y))
-        context.finish(moved, False, time)
-
-    def _drop_panel(self, name: str, gap: int) -> bool:
-        """Move the panel called `name` into the `gap` between two rows."""
-        entries = [row[0] for row in self._rows]
-        names = [panel_name(entry.widget) for entry in entries]
-        if name not in names:
-            return False
-        source = names.index(name)
-        # Taking the row out moves the gaps below it up by one
-        position = gap - 1 if gap > source else gap
-        if not move(self._window, entries[source], position):
-            return False
-        # Not right away: the table holds the widget that is being dragged
-        self._schedule_refresh()
-        return True
-
-    def _on_refresh_idle(self):
-        self._refresh_source = 0
-        self.refresh()
-        return GLib.SOURCE_REMOVE
-
-    def _on_draw_drop_line(self, grid, cairo_context):
-        bounds = self._row_bounds(grid) if self._drop_gap is not None else []
-        if not bounds:
-            return False
-        if self._drop_gap < len(bounds):
-            y = bounds[self._drop_gap][0] - grid.get_row_spacing() / 2
-        else:
-            y = bounds[-1][1]
-        context = grid.get_style_context()
-        found, color = context.lookup_color("theme_selected_bg_color")
-        if not found:
-            color = context.get_color(context.get_state())
-        Gdk.cairo_set_source_rgba(cairo_context, color)
-        cairo_context.rectangle(0, y - 1, grid.get_allocated_width(), 2)
-        cairo_context.fill()
-        return False
-
-    def _ask(self, title, text, value, button_label) -> str | None:
-        """Ask for a line of text. `None` if cancelled."""
-        dialog = GetStringDialog(
-            qltk.get_top_parent(self),
-            title,
-            text,
-            button_label=button_label,
-            button_icon=Icons.DOCUMENT_SAVE,
-        )
-        return dialog.run(text=value)
-
-    def _show_error(self, title, description):
-        parent = qltk.get_top_parent(self)
-        ErrorMessage(parent, title, description).run()
-
-    def _build_add_menu(self) -> Gtk.Menu:
-        menu = Gtk.Menu()
-
-        def append(label, callback, *args, tooltip=None):
-            item = Gtk.MenuItem(label=label)
-            item.set_tooltip_text(tooltip)
-            item.connect("activate", callback, *args)
-            menu.append(item)
-            return item
-
-        append("-blank panel-", self._on_add_blank)
-
-        # Adding a default panel which was removed or hidden shows it again
-        entries = {panel_name(e.widget): e for e in find_entries(self._window)}
-        for name in DEFAULT_PANELS:
-            if entry := entries.get(name):
-                item = append(entry.display_title, self._on_show_default, entry)
-                item.set_sensitive(not entry.container.get_visible())
-
-        menu.append(Gtk.SeparatorMenuItem())
-        others = available_panels(self._window)
-        for panel in others:
-            item = _PanelItem(panel)
-            item.connect("activate", self._on_add_available, panel.add)
-            menu.append(item)
-        if not others:
-            append(_("(none)"), lambda *args: None).set_sensitive(False)
-
-        menu.connect("button-release-event", self._on_menu_button_release)
-        menu.connect("key-press-event", self._on_menu_key_press)
-        menu.show_all()
-        return menu
-
-    def _on_menu_button_release(self, menu, event):
-        for item in menu.get_children():
-            if isinstance(item, _PanelItem) and item.is_on_close(
-                event.x_root, event.y_root
-            ):
-                self._close_menu_and_discard(menu, item.panel)
-                # Or the entry would be activated
-                return True
-        return False
-
-    def _on_menu_key_press(self, menu, event):
-        item = menu.get_selected_item()
-        if (
-            event.keyval == Gdk.KEY_Delete
-            and isinstance(item, _PanelItem)
-            and item.panel.discard
-        ):
-            self._close_menu_and_discard(menu, item.panel)
-            return True
-        return False
-
-    def _close_menu_and_discard(self, menu, panel):
-        menu.popdown()
-        # Not right away: the menu has to be gone before asking
-        GLib.idle_add(self._discard, panel)
-
-    def _confirm(self, discard: Discard) -> bool:
-        dialog = ConfirmationPrompt(
-            qltk.get_top_parent(self),
-            discard.question,
-            discard.detail,
-            discard.button,
-            discard.icon,
-        )
-        return dialog.run() == ConfirmationPrompt.RESPONSE_INVOKE
-
-    def _discard(self, panel: AvailablePanel):
-        if not self._confirm(panel.discard):
-            return
-        try:
-            panel.discard.run()
-        except Exception as error:
-            print_exc()
-            self._show_error(_("Unable to remove the panel"), str(error))
-            return
-        self.refresh()
-
-    def _on_add_clicked(self, button):
-        if self._add_menu is not None:
-            self._add_menu.destroy()
-        self._add_menu = self._build_add_menu()
-        self._add_menu.attach_to_widget(self, None)
-        self._add_menu.popup_at_widget(
-            button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None
-        )
-
-    def _on_add_blank(self, item):
-        text = self._ask(_("New Panel"), _("Name of the panel:"), "", _("_Create"))
-        if text is not None:
-            self._add(partial(add_panel, self._window, text))
-
-    def _on_show_default(self, item, entry):
-        unmark_removed(panel_name(entry.widget))
-        set_shown(entry, True)
-        self.refresh()
-
-    def _on_add_available(self, item, add):
-        self._add(add)
-
-    def _add(self, add):
-        try:
-            add()
-        except Exception as error:
-            print_exc()
-            self._show_error(_("Unable to add the panel"), str(error))
-            return
-        self.refresh()
-
-    def _on_edit_clicked(self, button, entry):
-        self._on_edit(entry)
-
-    def _on_remove_clicked(self, button, entry):
-        # The rows are out of date until the table is rebuilt
-        self._watch(None)
-        remove_panel(self._window, entry)
-        self.refresh()
-
-    def _on_restore_clicked(self, button):
-        restore_order(self._window)
-        self.refresh()
-
-    def _on_visible_toggled(self, button, entry):
-        set_shown(entry, button.get_active())
-        self._update_status()
-
-    def _on_border_toggled(self, button, entry):
-        set_border(entry, button.get_active())
-
 
 class LayoutWindow(UniqueWindow, PersistentWindowMixin):
     """Holds the two views of the main window's layout: the
-    `PanelLayoutEditor` with all panels, and the `PanelEditor` of one of them.
+    `PanelStackEditor` with all panels, and the `PanelEditor` of one of them.
 
     It is not modal, so that changes can be seen and tried out right away.
     Closing it keeps them, apart from unsaved ones in the Panel Editor, which
@@ -1375,9 +1054,12 @@ class LayoutWindow(UniqueWindow, PersistentWindowMixin):
         self.set_transient_for(parent)
         self.enable_window_tracking("layout")
 
+        # Imported here: the editor imports this module
+        from quodlibet.qltk.panelstackeditor import PanelStackEditor
+
         self._views = Gtk.Stack()
         self.add(self._views)
-        self.layout_editor = PanelLayoutEditor(parent, on_edit=self.edit_panel)
+        self.layout_editor = PanelStackEditor(parent, on_edit=self.edit_panel)
         self.panel_editor = None
         self._views.add(self.layout_editor)
         self._views.show_all()

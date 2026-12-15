@@ -39,6 +39,7 @@ from quodlibet.qltk.layouteditor import (
     add_plugin_panel,
     apply_layout,
     create_slot,
+    layout_config,
     remove_plugin_panel,
 )
 from quodlibet.qltk.legacy import LegacyMainWindowMixin
@@ -79,6 +80,7 @@ from quodlibet.qltk.panelslot import (
     PROPORTIONAL,
     PanelStack,
 )
+from quodlibet.qltk.panelstackrow import PanelStackRow
 
 
 class PlayerOptions(GObject.Object):
@@ -416,8 +418,12 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         self.__update_title(player)
         self.set_default_size(600, 480)
 
+        # The menu bar, and below it the panel stacks, side by side
+        outer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(outer_box)
         main_box = PanelStack()
-        self.add(main_box)
+        self.main_stack = main_box
+        self.stack_row = PanelStackRow(main_box, store=layout_config)
         self._header_widgets = []
         self.sidebar_panel = SidebarPanel()
 
@@ -468,7 +474,8 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
             if isinstance(child, Gtk.ImageMenuItem):
                 child.set_image(None)
 
-        main_box.pack_start(menubar, False, True, 0)
+        outer_box.pack_start(menubar, False, True, 0)
+        outer_box.pack_start(self.stack_row, True, True, 0)
 
         self.playback_panel = PlaybackPanel(self, player, library)
         self.playback_panel.show_all()
@@ -542,7 +549,7 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
         self.browser = None
         self.ui = ui
 
-        main_box.show_all()
+        outer_box.show_all()
         apply_layout(self)
 
         self._playback_error_dialog = None
@@ -630,13 +637,13 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
             Gtk.Widget: the same widget
         """
 
-        root = self.get_child()
+        root = self.main_stack
         root.pack_start(widget, False, True, 0)
         children = root.get_children()
         if self.playback_slot in children:
             index = children.index(self.playback_slot) + 1
         else:
-            index = 1  # below the menu bar
+            index = 0  # below the menu bar
         # Keep header widgets in the order they were added.
         for existing in self._header_widgets:
             if existing.get_parent() is root:

@@ -16,7 +16,8 @@ from gi.repository import Gdk, Gtk
 from quodlibet import app, config, player
 from quodlibet.plugins.gui import UserInterfacePlugin
 from quodlibet.qltk import layouteditor, paneleditor, panels
-from quodlibet.qltk.layouteditor import LayoutWindow, PanelLayoutEditor
+from quodlibet.qltk.layouteditor import LayoutWindow
+from quodlibet.qltk.panelstackeditor import PanelStackEditor
 from quodlibet.library import SongFileLibrary, SongLibrarian
 from quodlibet.qltk.notif import TaskController
 from quodlibet.qltk.panels.utilitypanel import QueueButton
@@ -159,7 +160,7 @@ class TPanelLayout(TestCase):
         self.mod.set_shown(top, False)
         assert not top.container.get_visible()
         # A `show_all()` further up must not bring it back
-        self.window.get_child().show_all()
+        self.window.main_stack.show_all()
         assert not top.container.get_visible()
         self.mod.set_shown(top, True)
         assert top.container.get_visible()
@@ -177,21 +178,14 @@ class TPanelLayout(TestCase):
         self._entry("PlaybackPanel").slot.set_mode(PROPORTIONAL)
         self.mod.set_shown(browser, False)
         assert not browser.container.get_visible()
-        self.window.get_child().show_all()
+        self.window.main_stack.show_all()
         assert not browser.container.get_visible()
         self.mod.set_shown(browser, True)
         assert browser.container.get_visible()
 
     def test_border_colors_are_panel_specific(self):
-        entries = self._entries()
-        colors = []
-        for entry in entries:
-            name = type(entry.widget).__name__
-            self.mod.set_border(entry, True)
-            color_class = self.mod._border_color_class(name)
-            assert self.mod._has_class(entry.widget, color_class)
-            colors.append(self.mod.BORDER_COLORS[name])
-        assert len(set(colors)) == len(entries)
+        colors = [self.mod.get_border_color(entry) for entry in self._entries()]
+        assert len(set(colors)) == len(colors)
 
     def test_hiding_twice_does_nothing(self):
         top = self._entries()[0]
@@ -371,9 +365,9 @@ class TPanelLayout(TestCase):
 
     def test_browser_panel_can_be_moved(self):
         browser = self._entry("BrowserPanel")
-        before = self.window.get_child().get_children()
+        before = self.window.main_stack.get_children()
         assert self._step(browser, 1)
-        assert self.window.get_child().get_children() != before
+        assert self.window.main_stack.get_children() != before
         assert self._titles()[2] == "QueuePanel"
 
     def test_move_the_queue_on_its_own(self):
@@ -405,6 +399,7 @@ class TPanelLayout(TestCase):
     def test_menu_bar_stays_on_top(self):
         root = self.window.get_child()
         menubar = root.get_children()[0]
+        assert isinstance(menubar, Gtk.MenuBar)
         top = self._entries()[0]
         assert not self._step(top, -1)
         self._step(top, 1)
@@ -420,14 +415,14 @@ class TPanelLayout(TestCase):
         assert not top.container.get_visible()
 
     def test_restore_order(self):
-        before = self.window.get_child().get_children()
+        before = self.window.main_stack.get_children()
         top = self._entries()[0]
         self._step(top, 1)
         self._step(top, 1)
         assert self.mod.has_moved(self.window)
         self.mod.restore_order(self.window)
         assert not self.mod.has_moved(self.window)
-        assert self.window.get_child().get_children() == before
+        assert self.window.main_stack.get_children() == before
 
     # --- the window and its menu entry
 
@@ -497,11 +492,11 @@ class TPanelLayout(TestCase):
         assert self.window.sidebar_slot.get_visible()
 
     def test_refreshing_the_editor_saves_nothing(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         page = self.window.add_sidebar(Gtk.Label(label="a page"), "Page")
         editor.refresh()
         self.window.remove_sidebar(page)
-        editor._update_status()
+        editor.update_status()
         assert not self.mod.layout_config.has_option("sidebar", "visible")
         editor.destroy()
 
@@ -549,7 +544,7 @@ class TPanelLayout(TestCase):
         )
 
     def test_preferences(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         assert isinstance(grid, Gtk.Grid)
         # header + five rows
@@ -577,7 +572,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_preferences_sizing_controls_work(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         top = self._entries()[0]
 
@@ -648,7 +643,7 @@ class TPanelLayout(TestCase):
         self._show_panels()
         self.window.queue_panel.set_expanded(True)
         run_gtk_loop()
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         entries = self._entries()
         modes = ("locked", "fixed", "proportional")
@@ -667,7 +662,7 @@ class TPanelLayout(TestCase):
 
     def test_sizing_control_visibility_tracks_mode(self):
         self._show_panels()
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         sizing = self._cell(grid, self._row_of("SidebarPanel"), 5)
         mode = next(c for c in sizing.get_children() if isinstance(c, Gtk.ComboBoxText))
@@ -682,7 +677,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_invalid_size_input_is_reported_without_replacing_the_setting(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         _mode, value, _buttons = self._sizing_controls(
             grid, self._row_of("SidebarPanel")
@@ -701,7 +696,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_leaving_the_size_entry_applies_the_value(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         _mode, value, _buttons = self._sizing_controls(
             prefs._table, self._row_of("SidebarPanel")
         )
@@ -718,7 +713,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_size_steppers_preserve_units_and_shift_changes_step(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         _mode, value, buttons = self._sizing_controls(
             grid, self._row_of("SidebarPanel")
@@ -746,7 +741,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_proportional_steppers_show_percent_and_clamp_weights(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         mode, value, buttons = self._sizing_controls(grid, self._row_of("BrowserPanel"))
         sizing = self._cell(grid, self._row_of("BrowserPanel"), 5)
@@ -784,7 +779,7 @@ class TPanelLayout(TestCase):
         self._show_panels()
         self.window.queue_panel.set_expanded(True)
         run_gtk_loop()
-        stack = self.window.get_child()
+        stack = self.window.main_stack
         bottom = Gtk.PositionType.BOTTOM
         assert stack.grip_edges(self.window.browser_slot) == ()
         assert stack.grip_edges(self._sidebar_slot()) == (bottom,)
@@ -796,10 +791,10 @@ class TPanelLayout(TestCase):
 
     def test_proportional_queue_can_be_hidden_and_collapsed(self):
         self._show_panels()
-        stack = self.window.get_child()
+        stack = self.window.main_stack
         self.window.queue_panel.set_expanded(False)
         run_gtk_loop()
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         row = self._row_of("QueuePanel")
         sizing = self._cell(grid, row, 5)
@@ -822,7 +817,7 @@ class TPanelLayout(TestCase):
 
     def test_queue_button_and_visibility_checkbox_share_state(self):
         self._show_queue()
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
         visible = self._cell(grid, self._row_of("QueuePanel"), 2)
         button = next(
@@ -845,7 +840,7 @@ class TPanelLayout(TestCase):
         prefs.destroy()
 
     def test_handles_column_is_removed_and_move_column_is_first(self):
-        prefs = PanelLayoutEditor(self.window)
+        prefs = PanelStackEditor(self.window).main_view
         grid = prefs._table
 
         assert self._headers(grid) == {
@@ -874,7 +869,7 @@ class TPanelLayout(TestCase):
         return moved
 
     def test_every_row_has_a_drag_handle(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         for row in range(1, 6):
             handle = self._cell(editor._table, row, 0)
             assert handle.entry.movable
@@ -905,7 +900,7 @@ class TPanelLayout(TestCase):
         return ask.call_args[0][0]
 
     def test_only_added_panels_have_a_close_button(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._click_add(editor, "Lyrics")
         self._cell(editor._table, 6, 7).clicked()
         items = self._menu(editor)
@@ -915,7 +910,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_delete_a_blank_panel(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._click_add(editor, "Lyrics")
         self._drop(editor, "lyrics", 0)
         self._cell(editor._table, 1, 7).clicked()
@@ -967,7 +962,7 @@ class TPanelLayout(TestCase):
         manager.enable.side_effect = enable
         with mock.patch.object(self.mod.PluginManager, "instance", manager):
             self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
-            editor = PanelLayoutEditor(self.window)
+            editor = PanelStackEditor(self.window).main_view
             self._cell(editor._table, 6, 7).clicked()
 
             self._discard(editor, "Fake")
@@ -983,7 +978,7 @@ class TPanelLayout(TestCase):
 
     def test_add_menu_order(self):
         self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._cell(editor._table, 6, 7).clicked()
         items = self._menu(editor)
         assert list(items) == [
@@ -1003,14 +998,14 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_add_menu_with_nothing_else(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         items = self._menu(editor)
         assert list(items)[-2:] == [None, "(none)"]
         assert not items["(none)"].get_sensitive()
         editor.destroy()
 
     def test_removed_blank_panel_is_offered_again(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._click_add(editor, "lyrics viewer")
         self._cell(editor._table, 6, 7).clicked()
         self._menu(editor)["Lyrics viewer"].activate()
@@ -1030,7 +1025,7 @@ class TPanelLayout(TestCase):
         names = self.mod.layout_config.getstringlist("window", "removed_panels")
         assert names == ["plugin-thumbrating"]
 
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._menu(editor)["Rating"].activate()
         assert len(self._entries()) == 6
         assert content.get_visible()
@@ -1059,7 +1054,7 @@ class TPanelLayout(TestCase):
         assert not entry.container.get_visible()
 
     def test_the_table_follows_plugins(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self.mod.add_plugin_panel(self.window, "Fake", "Fake", Gtk.Label())
         run_gtk_loop()
         assert self._row_titles(editor._table)[6] == "Fake"
@@ -1076,7 +1071,7 @@ class TPanelLayout(TestCase):
         manager = mock.Mock(plugins=[plugin])
         manager.enabled.return_value = False
         with mock.patch.object(self.mod.PluginManager, "instance", manager):
-            editor = PanelLayoutEditor(self.window)
+            editor = PanelStackEditor(self.window).main_view
             self._menu(editor)["Fake"].activate()
         manager.enable.assert_called_once_with(plugin, True)
         manager.save.assert_called_once_with()
@@ -1086,7 +1081,7 @@ class TPanelLayout(TestCase):
         return os.path.join(self.panel_dir, filename)
 
     def test_add_creates_a_source_file(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._click_add(editor, "lyrics viewer")
         path = self._source("lyricsviewerpanel.py")
         with open(path, encoding="utf-8") as handle:
@@ -1103,7 +1098,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_cancelling_adds_nothing(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self._click_add(editor, None)
         assert len(self._entries()) == 5
         assert not os.listdir(self.panel_dir)
@@ -1120,15 +1115,15 @@ class TPanelLayout(TestCase):
         assert len(self._entries()) == 6
 
     def test_an_error_is_shown(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         with mock.patch.object(editor, "_show_error") as show:
             self._click_add(editor, "Browser")
         assert show.called
         editor.destroy()
 
     def test_remove_keeps_the_source_file(self):
-        editor = PanelLayoutEditor(self.window)
-        children = self.window.get_child().get_children()
+        editor = PanelStackEditor(self.window).main_view
+        children = self.window.main_stack.get_children()
         self._click_add(editor, "Lyrics")
         self._drop(editor, "lyrics", 0)
         self._cell(editor._table, 1, 7).clicked()
@@ -1137,7 +1132,7 @@ class TPanelLayout(TestCase):
         assert not config_.has_section("lyrics")
         assert "lyrics" not in config_.getstringlist("window", "order")
         assert config_.getstringlist("window", "added_panels") == []
-        assert self.window.get_child().get_children() == children
+        assert self.window.main_stack.get_children() == children
         assert os.path.exists(self._source("lyricspanel.py"))
         editor.destroy()
 
@@ -1154,20 +1149,20 @@ class TPanelLayout(TestCase):
         return [e.display_title for e in self.mod.listed_entries(self.window)]
 
     def test_every_row_can_be_removed(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         for row in range(1, 6):
             assert self._cell(editor._table, row, 7) is not None
         editor.destroy()
 
     def test_remove_and_add_a_default_panel(self):
-        editor = PanelLayoutEditor(self.window)
-        children = self.window.get_child().get_children()
+        editor = PanelStackEditor(self.window).main_view
+        children = self.window.main_stack.get_children()
         self._cell(editor._table, 1, 7).clicked()
         assert "Playback" not in self._listed()
         assert "Playback" not in self._row_titles(editor._table).values()
         assert not self.window.playback_slot.get_visible()
         # the window still has it
-        assert self.window.get_child().get_children() == children
+        assert self.window.main_stack.get_children() == children
 
         item = self._menu(editor)["Playback"]
         assert item.get_sensitive()
@@ -1177,7 +1172,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_the_queue_button_brings_back_a_removed_queue(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self.mod.remove_panel(self.window, self._entry("QueuePanel"))
         editor.refresh()
         assert "Queue" not in self._listed()
@@ -1188,7 +1183,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_every_panel_removed(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         for _number in range(5):
             self._cell(editor._table, 1, 7).clicked()
             run_gtk_loop()
@@ -1199,7 +1194,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_dropping_with_a_removed_panel(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         self.mod.remove_panel(self.window, self._entry("SidebarPanel"))
         editor.refresh()
         assert self._drop(editor, "playback", 2)
@@ -1267,13 +1262,215 @@ class TPanelLayout(TestCase):
         names = self.mod.layout_config.getstringlist("window", "added_panels")
         assert names == ["broken", "missing"]
 
+    # --- panel stacks
+
+    def _stacks(self):
+        return self.mod.panel_stacks(self.window)
+
+    def _stack_editor(self):
+        editor = PanelStackEditor(self.window)
+        self.addCleanup(editor.destroy)
+        return editor
+
+    def _names(self, stack):
+        entries = self.mod.listed_entries(self.window, stack)
+        return [self.mod.panel_name(e.widget) for e in entries]
+
+    def test_buttons_add_empty_stacks_on_either_side(self):
+        editor = self._stack_editor()
+        editor.add_left.clicked()
+        editor.add_right.clicked()
+        left, main, right = self._stacks()
+        assert main is self.window.main_stack
+        assert self._names(left) == self._names(right) == []
+        assert [view.stack for view in editor.views] == [left, main, right]
+        assert [view.get_label() for view in editor.views] == [
+            "Left",
+            "Main",
+            "Right",
+        ]
+        assert editor.views[0].remove_button.get_visible()
+        assert not editor.main_view.remove_button.get_visible()
+
+    def test_drag_a_panel_to_another_stack_and_back(self):
+        editor = self._stack_editor()
+        editor.add_right.clicked()
+        main, right = self._stacks()
+        view = editor.views[1]
+        assert view._drop_panel("queue", 0)
+        assert view._drop_panel("sidebar", 0)
+        assert self._names(right) == ["sidebar", "queue"]
+        assert "queue" not in self._names(main)
+        assert self.mod.has_moved(self.window)
+        run_gtk_loop()
+        assert editor.main_view._drop_panel("queue", 1)
+        assert self._names(main).index("queue") == 1
+        assert self.mod.layout_config.get("queue", "stack", "") == ""
+
+    def test_restore_brings_panels_back_to_the_main_stack(self):
+        main = self.window.main_stack
+        before = self._names(main)
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.LEFT)
+        self.mod.move_to_stack(self.window, self._entry("QueuePanel"), stack)
+        self.mod.restore_order(self.window)
+        assert self._names(main) == before
+        assert self._names(stack) == []
+        assert not self.mod.has_moved(self.window)
+
+    def test_add_a_panel_to_another_stack(self):
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        self.mod.add_panel(self.window, "lyrics", stack)
+        assert self._names(stack) == ["lyrics"]
+        self.mod.add_stack(self.window, Gtk.PositionType.LEFT)
+        editor = self._stack_editor()
+        left = editor.views[0]
+        menu = left._build_add_menu()
+        queue = next(i for i in menu.get_children() if i.get_label() == "Queue")
+        assert queue.get_sensitive()
+        queue.activate()
+        assert self._names(left.stack) == ["queue"]
+
+    def test_only_empty_side_stacks_can_be_removed(self):
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        self.mod.move_to_stack(self.window, self._entry("QueuePanel"), stack)
+        for occupied in (stack, self.window.main_stack):
+            with self.assertRaises(ValueError):
+                self.mod.remove_stack(self.window, occupied)
+        self.mod.remove_panel(self.window, self._entry("QueuePanel"))
+        editor = self._stack_editor()
+        editor.views[1].remove_button.clicked()
+        assert self._stacks() == [self.window.main_stack]
+        assert len(editor.views) == 1
+        # The removed panel is kept, in the main stack
+        assert self._entry("QueuePanel").stack is self.window.main_stack
+        assert not self.mod.layout_config.has_option("window", "stacks")
+
+    def test_stacks_are_restored(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        for side in [Gtk.PositionType.LEFT] * 2 + [Gtk.PositionType.RIGHT]:
+            self.mod.add_stack(self.window, side)
+        ids = [s.stack_id for s in self._stacks()]
+        right = self._stacks()[-1]
+        self.mod.move_to_stack(self.window, self._entry("QueuePanel"), right)
+        self.mod.move_to_stack(self.window, self._entry("SidebarPanel"), right, 0)
+        self.mod.save_layout()
+        self.window.destroy()
+        self.mod.init_layout(path)
+        self.window = app.window = QuodLibetWindow(
+            self.library, self.player, headless=True
+        )
+        assert [s.stack_id for s in self._stacks()] == ids
+        assert self._names(self._stacks()[-1]) == ["sidebar", "queue"]
+
+    def test_stacks_are_side_by_side_and_share_the_window_height(self):
+        self.window.set_default_size(900, 700)
+        self.window.show_all()
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.LEFT)
+        for _i in range(25):
+            run_gtk_loop()
+            time.sleep(0.01)
+        left, main = stack.get_allocation(), self.window.main_stack.get_allocation()
+        assert left.width >= 60
+        assert left.x + left.width <= main.x
+        assert (left.y, left.height) == (main.y, main.height)
+
+    # --- stack widths
+
+    def _settle(self):
+        for _i in range(25):
+            run_gtk_loop()
+            time.sleep(0.01)
+
+    def _two_stacks(self):
+        self.window.set_default_size(1200, 700)
+        self.window.show_all()
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        self._settle()
+        return self.window.main_stack, stack
+
+    def _widths(self):
+        return [s.get_allocated_width() for s in self._stacks()]
+
+    def test_each_stack_has_width_controls(self):
+        editor = self._stack_editor()
+        editor.add_right.clicked()
+        for view in editor.views:
+            mode, value, _buttons = view.width.get_children()
+            assert mode.get_active_id() == "proportional"
+            assert value.get_text() == "100%"
+
+    def test_proportional_weights_share_the_spare_width(self):
+        main, side = self._two_stacks()
+        row = self.window.stack_row
+        before = side.get_allocated_width()
+        row.sizing(side).set_weight(25)
+        self._settle()
+        assert side.get_allocated_width() < before
+        assert sum(self._widths()) == row.get_allocated_width()
+
+    def test_fixed_width_has_a_handle_and_locked_has_none(self):
+        main, side = self._two_stacks()
+        row = self.window.stack_row
+        sizing = row.sizing(side)
+        sizing.set_mode("fixed")
+        sizing.set_size_spec("200px")
+        self._settle()
+        assert side.get_allocated_width() == 200
+        grip = row._grips[0]
+        assert grip.get_visible()
+        assert grip.stack is side
+
+        # The stack is on the right, so dragging left makes it wider
+        assert row._on_grip_press(grip, SimpleNamespace(button=1, x_root=500))
+        assert row._on_grip_motion(grip, SimpleNamespace(x_root=450))
+        self._settle()
+        assert side.get_allocated_width() == 250
+        assert not self.mod.layout_config.get("stack-stack1", "size", "") == "250px"
+        assert row._on_grip_release(grip, SimpleNamespace(button=1))
+        assert self.mod.layout_config.get("stack-stack1", "size") == "250px"
+
+        sizing.set_mode("locked")
+        self._settle()
+        assert not grip.get_visible()
+        assert side.get_allocated_width() == 250
+
+    def test_window_fits_the_width_without_a_proportional_stack(self):
+        main, side = self._two_stacks()
+        row = self.window.stack_row
+        for stack, width in [(main, 600), (side, 200)]:
+            row.sizing(stack).set_mode("fixed")
+            row.sizing(stack).set_size_spec(f"{width}px")
+        self._settle()
+        assert self._widths() == [600, 200]
+        assert abs(self.window.get_allocated_width() - row._required_width()) <= 2
+
+    def test_width_settings_are_saved_and_forgotten_with_the_stack(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        _main, side = self._two_stacks()
+        self.window.stack_row.sizing(side).set_mode("locked")
+        self.window.stack_row.sizing(side).set_size_spec("180px")
+        self.mod.save_layout()
+        self.window.destroy()
+        self.mod.init_layout(path)
+        self.window = app.window = QuodLibetWindow(
+            self.library, self.player, headless=True
+        )
+        side = self._stacks()[1]
+        sizing = self.window.stack_row.sizing(side)
+        assert (sizing.get_mode(), sizing.get_size_spec()) == ("locked", "180px")
+        self.mod.remove_stack(self.window, side)
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        assert self.window.stack_row.sizing(stack).get_mode() == "proportional"
+
     # --- the Panel Editor
 
     def _edit(self, row=1):
         """The Layout window, switched to the Panel Editor of a row"""
         window = LayoutWindow(self.window)
         self.addCleanup(window.destroy)
-        self._cell(window.layout_editor._table, row, 4).clicked()
+        self._cell(window.layout_editor.main_view._table, row, 4).clicked()
         return window, window.panel_editor
 
     def test_edit_button_switches_the_view(self):
@@ -1291,7 +1488,9 @@ class TPanelLayout(TestCase):
         editor.save_button.clicked()
         assert not editor.is_dirty()
         editor.back_button.clicked()
-        assert self._row_titles(window.layout_editor._table)[1] == "Now playing"
+        assert self._row_titles(window.layout_editor.main_view._table)[1] == (
+            "Now playing"
+        )
 
     def test_revert_restores_every_setting(self):
         _window, editor = self._edit()
@@ -1310,6 +1509,59 @@ class TPanelLayout(TestCase):
         assert not self.mod.layout_config.has_option("playback", "size")
         assert not self.mod.has_border(self._entries()[0])
         assert editor.name_entry.get_text() == "Playback"
+
+    def test_border_color_and_style(self):
+        _window, editor = self._edit()
+        entry = self._entries()[0]
+        default = self.mod.get_border_color(entry)
+        assert not editor.color_button.get_sensitive()
+        assert not editor.style_combo.get_sensitive()
+        editor.border_check.set_active(True)
+        assert editor.color_button.get_sensitive()
+        editor.save()
+
+        color = Gdk.RGBA()
+        color.parse("#102030")
+        editor.color_button.set_rgba(color)
+        editor.color_button.emit("color-set")
+        editor.style_combo.set_active_id("dashed")
+        assert editor.is_dirty()
+        assert self.mod.get_border_color(entry) == "#102030"
+        assert self.mod.get_border_style(entry) == "dashed"
+
+        editor.revert()
+        assert not editor.is_dirty()
+        assert self.mod.get_border_color(entry) == default
+        assert self.mod.get_border_style(entry) == "solid"
+        assert not self.mod.layout_config.has_option("playback", "border_color")
+        assert not self.mod.layout_config.has_option("playback", "border_style")
+
+    def test_border_look_is_restored(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        entry = self._entries()[0]
+        self.mod.set_border_color(entry, "#102030")
+        self.mod.set_border_style(entry, "double")
+        self.mod.set_border(entry, True)
+        self.mod.save_layout()
+        self.window.destroy()
+        self.mod.init_layout(path)
+        self.window = app.window = QuodLibetWindow(
+            self.library, self.player, headless=True
+        )
+        entry = self._entries()[0]
+        assert self.mod.has_border(entry)
+        assert self.mod.get_border_color(entry) == "#102030"
+        assert self.mod.get_border_style(entry) == "double"
+
+    def test_bad_border_settings_fall_back_to_the_default(self):
+        entry = self._entries()[0]
+        default = self.mod.get_border_color(entry)
+        self.mod.layout_config.set("playback", "border_color", "nope; }")
+        self.mod.layout_config.set("playback", "border_style", "wavy")
+        self.mod.set_border(entry, True)
+        assert self.mod.get_border_color(entry) == default
+        assert self.mod.get_border_style(entry) == "solid"
 
     def test_back_asks_about_unsaved_changes(self):
         prompt = paneleditor.UnsavedChangesPrompt
@@ -1370,7 +1622,7 @@ class TPanelLayout(TestCase):
 
     def test_hidden_panels_are_greyed_out(self):
         self.mod.set_shown(self._entry("PlaybackPanel"), False)
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
 
         def bright(row):
             return [
@@ -1389,7 +1641,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_greying_follows_the_queue(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         title = self._cell(editor._table, 4, 3)
         assert title.get_opacity() < 0.9  # the queue is off by default
         self.window.queue_slot.set_panel_visible(True)
@@ -1398,8 +1650,8 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_drop_rebuilds_the_table(self):
-        editor = PanelLayoutEditor(self.window)
-        assert not editor._restore.get_sensitive()
+        editor = PanelStackEditor(self.window).main_view
+        assert not editor.get_ancestor(PanelStackEditor)._restore.get_sensitive()
         # below the third row
         assert self._drop(editor, "playback", 3)
         titles = self._row_titles(editor._table)
@@ -1410,11 +1662,11 @@ class TPanelLayout(TestCase):
             "Queue",
             "Utility",
         ]
-        assert editor._restore.get_sensitive()
+        assert editor.get_ancestor(PanelStackEditor)._restore.get_sensitive()
         editor.destroy()
 
     def test_drop_upwards_and_at_the_ends(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         assert self._drop(editor, "utility", 0)
         assert self._titles()[0] == "UtilityPanel"
         assert self._drop(editor, "utility", 5)
@@ -1422,7 +1674,7 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_drop_that_changes_nothing(self):
-        editor = PanelLayoutEditor(self.window)
+        editor = PanelStackEditor(self.window).main_view
         # the gaps right above and below a row are where it already is
         assert not self._drop(editor, "sidebar", 1)
         assert not self._drop(editor, "sidebar", 2)
@@ -1431,12 +1683,12 @@ class TPanelLayout(TestCase):
         editor.destroy()
 
     def test_restore_button(self):
-        editor = PanelLayoutEditor(self.window)
-        before = self.window.get_child().get_children()
+        editor = PanelStackEditor(self.window).main_view
+        before = self.window.main_stack.get_children()
         self._drop(editor, "playback", 2)
-        editor._restore.clicked()
-        assert self.window.get_child().get_children() == before
-        assert not editor._restore.get_sensitive()
+        editor.get_ancestor(PanelStackEditor)._restore.clicked()
+        assert self.window.main_stack.get_children() == before
+        assert not editor.get_ancestor(PanelStackEditor)._restore.get_sensitive()
         editor.destroy()
 
 

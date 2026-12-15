@@ -18,18 +18,23 @@ A new setting needs a field in `PanelSettings` and a row in `PanelEditor`.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 
 from quodlibet import _, qltk
 from quodlibet.qltk import Icons
 from quodlibet.qltk.layouteditor import (
     Entry,
+    get_border_color,
+    get_border_style,
     has_border,
     save_layout,
     set_border,
+    set_border_color,
+    set_border_style,
     set_title,
 )
 from quodlibet.qltk.msg import ErrorMessage, WarningMessage
+from quodlibet.qltk.panelborder import BORDER_STYLES
 from quodlibet.qltk.panelslot import PanelSlot, PanelStack
 from quodlibet.qltk.sizingcontrol import SizingControl
 from quodlibet.qltk.x import Button
@@ -41,6 +46,8 @@ class PanelSettings:
 
     title: str
     border: bool
+    border_color: str
+    border_style: str
     mode: str | None = None
     size_spec: str | None = None
     """`None` for the natural height of the panel"""
@@ -56,10 +63,18 @@ class PanelSettings:
                 "size_spec": slot.get_size_spec(),
                 "weight": slot.get_weight(),
             }
-        return cls(entry.display_title, has_border(entry), **sizing)
+        return cls(
+            entry.display_title,
+            has_border(entry),
+            get_border_color(entry),
+            get_border_style(entry),
+            **sizing,
+        )
 
     def apply(self, entry: Entry):
         set_title(entry, self.title)
+        set_border_color(entry, self.border_color)
+        set_border_style(entry, self.border_style)
         set_border(entry, self.border)
         slot = entry.slot
         if not isinstance(slot, PanelSlot):
@@ -111,6 +126,8 @@ class PanelEditor(Gtk.Box):
         self.back_button.connect("clicked", self._on_back_clicked)
         self.save_button.connect("clicked", lambda *args: self.save())
         self.revert_button.connect("clicked", lambda *args: self.revert())
+        # Apart from "Back", which leaves rather than changes anything
+        self.save_button.set_margin_start(24)
         for button in (self.back_button, self.save_button, self.revert_button):
             buttons.pack_start(button, False, True, 0)
         self.pack_start(buttons, False, True, 0)
@@ -125,6 +142,18 @@ class PanelEditor(Gtk.Box):
             "toggled", self._on_border_toggled
         )
 
+        self.color_button = Gtk.ColorButton(halign=Gtk.Align.START)
+        self.color_button.set_title(_("Border color"))
+        # Only emitted when the user picks a color, not by `set_rgba()`
+        self.color_button.connect("color-set", self._on_color_set)
+
+        self.style_combo = Gtk.ComboBoxText(halign=Gtk.Align.START)
+        for style in BORDER_STYLES:
+            self.style_combo.append(style, _(style.capitalize()))
+        self._style_handler = self.style_combo.connect(
+            "changed", self._on_style_changed
+        )
+
         self.sizing = SizingControl(entry.slot, entry.widget)
         self.sizing.connect("value-edited", lambda *args: self._update_buttons())
 
@@ -132,6 +161,8 @@ class PanelEditor(Gtk.Box):
         rows = [
             (_("Name"), self.name_entry),
             (_("Border"), self.border_check),
+            (_("Border color"), self.color_button),
+            (_("Border style"), self.style_combo),
             (_("Sizing"), self.sizing),
         ]
         for row, (text, control) in enumerate(rows):
@@ -208,8 +239,21 @@ class PanelEditor(Gtk.Box):
         self.border_check.handler_block(self._border_handler)
         self.border_check.set_active(has_border(self._entry))
         self.border_check.handler_unblock(self._border_handler)
+        color = Gdk.RGBA()
+        color.parse(get_border_color(self._entry))
+        self.color_button.set_rgba(color)
+        self.style_combo.handler_block(self._style_handler)
+        self.style_combo.set_active_id(get_border_style(self._entry))
+        self.style_combo.handler_unblock(self._style_handler)
+        self._update_border_controls()
         self.sizing.update(force=True)
         self._update_buttons()
+
+    def _update_border_controls(self):
+        """The look of a border can only be chosen while there is one"""
+        on = self.border_check.get_active()
+        self.color_button.set_sensitive(on)
+        self.style_combo.set_sensitive(on)
 
     def _update_buttons(self):
         dirty = self.is_dirty()
@@ -236,6 +280,15 @@ class PanelEditor(Gtk.Box):
 
     def _on_border_toggled(self, button):
         set_border(self._entry, button.get_active())
+        self._update_border_controls()
+        self._update_buttons()
+
+    def _on_color_set(self, button):
+        set_border_color(self._entry, button.get_rgba().to_string())
+        self._update_buttons()
+
+    def _on_style_changed(self, combo):
+        set_border_style(self._entry, combo.get_active_id())
         self._update_buttons()
 
     def _on_back_clicked(self, _button):
