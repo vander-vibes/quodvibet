@@ -398,12 +398,12 @@ class TPanelLayout(TestCase):
 
     def test_menu_bar_stays_on_top(self):
         root = self.window.get_child()
-        menubar = root.get_children()[0]
+        menubar = root.get_children()[0].get_children()[0]
         assert isinstance(menubar, Gtk.MenuBar)
         top = self._entries()[0]
         assert not self._step(top, -1)
         self._step(top, 1)
-        assert root.get_children()[0] is menubar
+        assert root.get_children()[0].get_children()[0] is menubar
 
     def test_moving_keeps_hidden_and_border_state(self):
         top = self._entries()[0]
@@ -428,8 +428,8 @@ class TPanelLayout(TestCase):
 
     def test_settings_menu(self):
         items = self.window.ui.get_widget("/Menu/Settings").get_submenu()
-        assert len([i for i in items.get_children() if i.get_visible()]) == 4
-        for name in ["Preferences", "Plugins", "Layout"]:
+        assert len([i for i in items.get_children() if i.get_visible()]) == 5
+        for name in ["Preferences", "Plugins", "Layout", "EditMode"]:
             assert self.window.ui.get_widget(f"/Menu/Settings/{name}")
         assert self.window.ui.get_widget("/Menu/File/Preferences") is None
         assert self.window.ui.get_widget("/Menu/File/Plugins") is None
@@ -1374,6 +1374,137 @@ class TPanelLayout(TestCase):
         assert left.width >= 60
         assert left.x + left.width <= main.x
         assert (left.y, left.height) == (main.y, main.height)
+
+    # --- Edit Mode
+
+    def _edit_mode(self, stacks=1):
+        self.window.set_default_size(1000, 700)
+        self.window.show_all()
+        for _i in range(stacks - 1):
+            self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        self.window.ui.get_widget("/Menu/Settings/EditMode").set_active(True)
+        self._settle()
+        return self.window.edit_mode
+
+    def _card(self, mode, name):
+        return next(
+            c
+            for c in mode.canvas.cards
+            if c.movable and self.mod.panel_name(c.widget.panel) == name
+        )
+
+    def _drag(self, mode, source, x, y):
+        canvas = mode.canvas
+        start = source.x + source.width / 2, source.y + source.height / 2
+        canvas.do_button_press_event(SimpleNamespace(button=1, x=start[0], y=start[1]))
+        canvas.do_motion_notify_event(SimpleNamespace(x=x, y=y))
+        canvas.do_button_release_event(SimpleNamespace(button=1, x=x, y=y))
+        self._settle()
+
+    def test_edit_mode_covers_the_panels(self):
+        assert not self.window.edit_mode.buttons.get_visible()
+        mode = self._edit_mode()
+        assert mode.buttons.get_visible()
+        assert mode.canvas.has_focus()
+        assert not mode.save_button.get_sensitive()
+        row = self.window.stack_row.get_allocation()
+        assert mode.canvas.get_allocation().width == row.width
+        assert mode.canvas.get_allocation().height == row.height
+        column = mode.canvas.columns[0]
+        for card in mode.canvas.cards:
+            assert card.surface is not None
+            assert card.area.x - column.area.x == 5
+            assert card.area.y > column.handle.y + column.handle.height
+
+        self.window.browser.activate()
+        self.window.songlist.grab_focus()
+        self._settle()
+        assert mode.canvas.has_focus()
+
+    def test_edit_mode_buttons_are_centered(self):
+        mode = self._edit_mode()
+        allocation = mode.buttons.get_allocation()
+        middle = allocation.x + allocation.width / 2
+        assert abs(middle - self.window.get_allocated_width() / 2) <= 2
+
+    def test_drag_a_panel_and_cancel(self):
+        mode = self._edit_mode(stacks=2)
+        main, side = self._stacks()
+        before = self._names(main)
+        column = mode.canvas.columns[1]
+        self._drag(
+            mode,
+            self._card(mode, "playback").area,
+            column.area.x + column.area.width / 2,
+            300,
+        )
+        assert self._names(side) == ["playback"]
+        assert mode.is_dirty()
+        assert mode.save_button.get_sensitive()
+
+        mode.cancel_button.clicked()
+        assert not mode.active
+        assert self._names(main) == before
+        assert self._names(side) == []
+
+    def test_drag_a_panel_within_its_stack_and_revert(self):
+        mode = self._edit_mode()
+        main = self.window.main_stack
+        before = self._names(main)
+        utility = self._card(mode, "utility").area
+        self._drag(mode, utility, utility.x + 10, 30)
+        assert self._names(main)[0] == "utility"
+        mode.revert_button.clicked()
+        assert self._names(main) == before
+        assert mode.active
+        assert not mode.is_dirty()
+
+    def test_drag_a_stack_by_its_handle_and_save(self):
+        path = os.path.join(mkdtemp(), "layout")
+        self.mod.init_layout(path)
+        mode = self._edit_mode(stacks=2)
+        main, side = self._stacks()
+        self._drag(mode, mode.canvas.columns[1].handle, 2, 10)
+        assert self._stacks() == [side, main]
+        mode.save_button.clicked()
+        assert not mode.is_dirty()
+        saved = self.mod.LayoutConfig()
+        saved.read(path)
+        assert saved.getstringlist("window", "stacks") == ["stack1", "main"]
+        mode.cancel_button.clicked()
+        assert self._stacks() == [side, main]
+
+    def test_toggling_edit_mode_off_asks_about_unsaved_moves(self):
+        mode = self._edit_mode(stacks=2)
+        main, side = self._stacks()
+        item = self.window.ui.get_widget("/Menu/Settings/EditMode")
+        self._drag(mode, mode.canvas.columns[1].handle, 2, 10)
+        cancel = Gtk.ResponseType.CANCEL
+        with mock.patch.object(mode, "_ask_unsaved", return_value=cancel):
+            item.set_active(False)
+        assert mode.active
+        assert item.get_active()
+        discard = paneleditor.UnsavedChangesPrompt.RESPONSE_DISCARD
+        with mock.patch.object(mode, "_ask_unsaved", return_value=discard):
+            item.set_active(False)
+        assert not mode.active
+        assert self._stacks() == [main, side]
+
+    def test_quitting_in_edit_mode_drops_unsaved_moves(self):
+        mode = self._edit_mode(stacks=2)
+        self._drag(mode, mode.canvas.columns[1].handle, 2, 10)
+        self.window.destroy()
+        assert self.mod.layout_config.getstringlist("window", "stacks") == [
+            "main",
+            "stack1",
+        ]
+
+    def test_panel_editor_stays_open_when_its_panel_is_moved(self):
+        stack = self.mod.add_stack(self.window, Gtk.PositionType.RIGHT)
+        window, editor = self._edit()
+        self.mod.move_to_stack(self.window, self._entry("PlaybackPanel"), stack)
+        self._settle()
+        assert window.panel_editor is editor
 
     # --- stack widths
 

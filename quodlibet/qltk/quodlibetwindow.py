@@ -30,6 +30,7 @@ from quodlibet.update import UpdateDialog
 from quodlibet.formats.remote import RemoteFile
 from quodlibet.qltk.browser import LibraryBrowser, FilterMenu
 from quodlibet.qltk.chooser import choose_folders, choose_files, create_chooser_filter
+from quodlibet.qltk.editmode import EditMode
 from quodlibet.qltk.getstring import GetStringDialog
 from quodlibet.qltk.bookmarks import EditBookmarks
 from quodlibet.qltk.shortcuts import show_shortcuts
@@ -371,6 +372,7 @@ MENU = """
       <menuitem action='Plugins' always-show-image='true'/>
       <separator/>
       <menuitem action='Layout' always-show-image='true'/>
+      <menuitem action='EditMode'/>
     </menu>
 
     <menu action='Help'>
@@ -474,8 +476,21 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
             if isinstance(child, Gtk.ImageMenuItem):
                 child.set_image(None)
 
-        outer_box.pack_start(menubar, False, True, 0)
-        outer_box.pack_start(self.stack_row, True, True, 0)
+        # Edit Mode shows its buttons in the middle of the menu bar's row,
+        # and covers the stacks
+        top_row = Gtk.Box()
+        top_row.get_style_context().add_class("menubar")
+        top_row.pack_start(menubar, False, True, 0)
+        outer_box.pack_start(top_row, False, True, 0)
+        stacks_overlay = Gtk.Overlay()
+        stacks_overlay.add(self.stack_row)
+        outer_box.pack_start(stacks_overlay, True, True, 0)
+        self.edit_mode = EditMode(
+            self,
+            top_row,
+            stacks_overlay,
+            ui.get_action_groups()[0].get_action("EditMode"),
+        )
 
         self.playback_panel = PlaybackPanel(self, player, library)
         self.playback_panel.show_all()
@@ -893,6 +908,9 @@ class QuodLibetWindow(Window, PersistentWindowMixin, AppWindow, LegacyMainWindow
             name="Layout", label=_("_Layout"), icon_name=Icons.APPLICATION_UTILITIES
         )
         act.connect("activate", self.__layout)
+        ag.add_action(act)
+
+        act = ToggleAction(name="EditMode", label=_("_Edit Mode"))
         ag.add_action(act)
 
         act = Action(name="Quit", label=_("_Quit"), icon_name=Icons.APPLICATION_EXIT)

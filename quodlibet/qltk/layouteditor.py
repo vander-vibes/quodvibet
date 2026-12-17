@@ -450,14 +450,32 @@ def remove_stack(window: Gtk.Window, stack: PanelStack):
     _save_stack_ids(window)
 
 
+def move_stack(window: Gtk.Window, stack: PanelStack, position: int) -> bool:
+    """Move a stack to `position` among the stacks, counted from 0 on the
+    left. Returns whether anything moved."""
+    stacks = panel_stacks(window)
+    position = max(0, min(position, len(stacks) - 1))
+    if stacks.index(stack) == position:
+        return False
+    row = window.stack_row
+    # The row has other children too, so go by the stack that is there now
+    row.reorder_child(stack, row.get_children().index(stacks[position]))
+    row.on_widths_changed()
+    _save_stack_ids(window)
+    return True
+
+
 def _relocate(slot: Gtk.Widget, stack: PanelStack):
     """Put a slot at the bottom of another stack"""
     source = slot.get_parent()
     if source is stack:
         return
+    # For those who watch the panel: it is not being removed
+    slot.moving_to = stack
     source.unregister_panel(slot)
     stack.pack_start(slot, False, True, 0)
     stack.register_panel(slot)
+    slot.moving_to = None
 
 
 # --- added panels
@@ -968,6 +986,69 @@ def restore_order(window: Gtk.Window):
     default = _default_order(window)
     if default is not None:
         _set_order(window.main_stack, default)
+
+
+@dataclass(frozen=True)
+class Arrangement:
+    """Which stacks there are, and which panels are in them, in what order"""
+
+    stacks: tuple[str, ...]
+    """The ids of the stacks, from left to right"""
+    panels: tuple[tuple[str, tuple[str, ...]], ...]
+    """The names of the panels of each stack, from top to bottom"""
+
+    @classmethod
+    def read(
+        cls, window: Gtk.Window, only: "Arrangement | None" = None
+    ) -> "Arrangement":
+        """The current arrangement.
+
+        With `only`, panels which are not part of it are left out, such as
+        ones that were added since it was read."""
+        known = None
+        if only is not None:
+            known = {name for _id, names in only.panels for name in names}
+        stacks = panel_stacks(window)
+        panels = []
+        for stack in stacks:
+            names = (panel_name(e.widget) for e in listed_entries(window, stack))
+            names = tuple(n for n in names if known is None or n in known)
+            panels.append((stack.stack_id, names))
+        return cls(tuple(s.stack_id for s in stacks), tuple(sorted(panels)))
+
+    def apply(self, window: Gtk.Window):
+        """Arrange the stacks and panels of `window` this way again. Panels
+        which have gone are skipped."""
+        present = {s.stack_id: s for s in panel_stacks(window)}
+        for stack_id in self.stacks:
+            if stack_id not in present:
+                present[stack_id] = window.stack_row.add_stack(
+                    stack_id, Gtk.PositionType.RIGHT
+                )
+        for position, stack_id in enumerate(self.stacks):
+            move_stack(window, present[stack_id], position)
+
+        entries = {panel_name(e.widget): e for e in find_entries(window)}
+        for stack_id, names in self.panels:
+            stack = present[stack_id]
+            slots = []
+            for name in names:
+                if entry := entries.get(name):
+                    _relocate(entry.slot, stack)
+                    _set_saved_stack(name, stack)
+                    slots.append(entry.slot)
+            others = [
+                e.slot
+                for e in find_entries(window)
+                if e.stack is stack and e.slot not in slots
+            ]
+            _set_order(stack, slots + others)
+
+        for stack_id, stack in present.items():
+            if stack_id not in self.stacks and not listed_entries(window, stack):
+                remove_stack(window, stack)
+        _save_stack_ids(window)
+        _save_order(window)
 
 
 def apply_layout(window: Gtk.Window):

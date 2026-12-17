@@ -530,7 +530,9 @@ class PanelStackView(Gtk.Frame):
         else:
             button.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
             button.get_image().show()
-        button.set_tooltip_text(_("Hide this panel") if visible else _("Show this panel"))
+        button.set_tooltip_text(
+            _("Hide this panel") if visible else _("Show this panel")
+        )
 
     def _on_visibility_clicked(self, button, entry):
         set_shown(entry, not entry.container.get_visible())
@@ -658,6 +660,16 @@ class PanelStackEditor(Gtk.Box):
         self._handlers.clear()
 
     def _on_widths_changed(self, row):
+        # Panels and stacks can also be moved in the main window
+        stale = [v.stack for v in self._stack_box.get_children()] != row.get_stacks()
+        if stale or any(
+            view.is_outdated()
+            for stack, view in self._views.items()
+            if stack in row.get_stacks()
+        ):
+            if not self._refresh_source:
+                self._refresh_source = GLib.idle_add(self._on_refresh_idle)
+            return
         for stack, view in self._views.items():
             # One which was just removed has no sizing any more
             if stack in row.get_stacks():

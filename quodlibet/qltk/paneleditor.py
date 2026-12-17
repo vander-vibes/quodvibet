@@ -18,7 +18,7 @@ A new setting needs a field in `PanelSettings` and a row in `PanelEditor`.
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
 from quodlibet import _, qltk
 from quodlibet.qltk import Icons
@@ -266,13 +266,28 @@ class PanelEditor(Gtk.Box):
             self._stack_handler = 0
 
     def _on_layout_changed(self, stack):
-        if self._entry.slot.get_parent() is not stack:
+        slot = self._entry.slot
+        if getattr(slot, "moving_to", None) is not None:
+            # To another stack, which is then the one to watch
+            GLib.idle_add(self._rewatch)
+            return
+        if slot.get_parent() is not stack:
             # Such as the panel of a plugin that got disabled
             self.discard()
             self._on_close()
             return
         self.sizing.update()
         self._update_buttons()
+
+    def _rewatch(self):
+        if self._stack_handler:
+            self._unwatch()
+            self._stack = self._entry.slot.get_parent()
+            self._stack_handler = self._stack.connect(
+                "layout-changed", self._on_layout_changed
+            )
+            self._on_layout_changed(self._stack)
+        return GLib.SOURCE_REMOVE
 
     def _on_name_changed(self, name_entry):
         set_title(self._entry, name_entry.get_text())

@@ -1042,7 +1042,7 @@ class TPanelStackResizing(TestCase):
     def test_a_drag_changes_the_fixed_panel_and_proportional_panels(self):
         self.window.queue_panel.set_expanded(True)
         pump()
-        menu = self.stack.get_toplevel().get_child().get_children()[0]
+        menu = self.stack.get_toplevel().get_child().get_children()[0].get_children()[0]
         proportional = set(self.stack.proportional_slots())
         for name in self.NAMES:
             slot = self._slot(name)
